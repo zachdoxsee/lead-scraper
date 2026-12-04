@@ -1,0 +1,10 @@
+{
+  "name": "cafes-melbourne-catering",
+  "notes": "Cafes in inner Melbourne that cater events. The AI question needs Anthropic sign-in (see the README); without it the run keeps every cafe.",
+  "what": "cafe",
+  "osm": { "tags": ["amenity=cafe"] },
+  "where": ["Fitzroy, Victoria, Australia", "Collingwood, Victoria, Australia"],
+  "filters": { "website": "required" },
+  "ai": { "question": "Does this cafe offer catering for events or offices?", "keep": "yes" },
+  "limits": { "maxBusinesses": 100, "maxAiChecks": 100 }
+}

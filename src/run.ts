@@ -169,6 +169,10 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
   const filters = describeFilters(search);
   if (filters.length) r.line(`Keeping only: ${filters.join(", ")}.`);
   if (search.ai) r.line(`Then asking Claude about each one: "${search.ai.question}"`);
+  const f = search.filters;
+  if (source === "osm" && (f.minRating !== null || f.maxRating !== null || f.minReviews !== null || f.maxReviews !== null || f.storefront !== "any")) {
+    r.line(`Note: ratings, reviews and storefront come from Google Maps, so those filters are skipped on OpenStreetMap.`);
+  }
 
   // ── 1. Areas and businesses ──────────────────────────────────────────────
   const found: { b: Business; country: string | null }[] = [];

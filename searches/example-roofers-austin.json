@@ -1,0 +1,13 @@
+{
+  "name": "roofers-austin",
+  "notes": "Roofing companies around Austin with a website but no online booking yet.",
+  "what": "roofing contractor",
+  "osm": { "tags": ["craft=roofer"], "nameMatches": "roof" },
+  "where": ["Austin, TX", "Round Rock, TX"],
+  "filters": {
+    "website": "required",
+    "onlineBooking": "none",
+    "minRating": 4.0
+  },
+  "limits": { "maxBusinesses": 150 }
+}

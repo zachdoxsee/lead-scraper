@@ -1,0 +1,11 @@
+{
+  "name": "dentists-manchester",
+  "notes": "Independent dental practices in Manchester with an email address on their own site.",
+  "what": "dentist",
+  "osm": { "tags": ["amenity=dentist", "healthcare=dentist"] },
+  "where": ["Manchester, UK"],
+  "filters": {
+    "email": "required",
+    "siteNotMentions": ["mydentist|bupa dental|portman dental"]
+  }
+}

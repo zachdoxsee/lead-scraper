@@ -52,6 +52,8 @@ async function main(): Promise<number> {
       throw new UserError(`.env couldn't be read. Each line should look like NAME=value.`);
     }
   }
+  // An empty "KEY=" line in .env means not set (an empty Anthropic key would hide an "ant auth login" sign-in).
+  for (const k of ["GOOGLE_MAPS_API_KEY", "ANTHROPIC_API_KEY"]) if (process.env[k]?.trim() === "") delete process.env[k];
   const search = loadSearch(args.file);
   const reporter = consoleReporter();
   const ctrl = new AbortController();
