@@ -6,7 +6,7 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=20.6"
+    "node": ">=22"
   },
   "scripts": {
     "find": "tsx src/cli.ts",
@@ -20,7 +20,7 @@
     "tsx": "^4.23.15"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.20.7",
     "typescript": "^7.0.2"
   }
 }
