@@ -4,9 +4,9 @@
  * formats ("030 1234567" in Germany) be read; without one, only numbers
  * written with their + country code are.
  */
+import { textOf } from "./html.ts";
 import { findPhoneNumbersInText, parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js/max";
 
-const ATTR_OR_TAG = /<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->|<[^>]+>/gi;
 
 /** North American 555-01XX numbers are fictional (used in films and templates). */
 const fictional = (e164: string) => /^\+1\d{3}555\d{4}$/.test(e164);
@@ -27,7 +27,7 @@ export function phonesIn(html: string, country: string | null): string[] {
     const p = parsePhoneNumberFromString(raw.trim(), cc);
     if (p?.isValid()) keep(p.number);
   }
-  const text = html.replace(ATTR_OR_TAG, " ").replace(/&nbsp;|&#160;/g, " ").replace(/\s+/g, " ");
+  const text = textOf(html).replace(/&nbsp;|&#160;/g, " ").replace(/\s+/g, " ");
   for (const f of findPhoneNumbersInText(text.slice(0, 200_000), cc ? { defaultCountry: cc } : undefined)) {
     if (f.number.isValid()) keep(f.number.number);
   }

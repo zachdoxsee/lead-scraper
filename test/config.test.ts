@@ -67,3 +67,11 @@ test("loadSearch names the file in its errors and takes the name from it", () =>
   writeFileSync(good, JSON.stringify(minimal));
   assert.equal(loadSearch(good).name, "dentists-leeds");
 });
+
+test("whole numbers, ai typos, and a website-less search that needs a website are caught", () => {
+  assert.throws(() => parseSearch({ ...minimal, limits: { maxBusinesses: 10.5 } }), /whole number/);
+  assert.throws(() => parseSearch({ ...minimal, ai: { question: "Family owned?", keeps: "yes" } }), /Unknown field "ai.keeps"/);
+  assert.throws(() => parseSearch({ ...minimal, filters: { website: "none", builder: ["wix"] } }), /need a website/);
+  assert.throws(() => parseSearch({ ...minimal, filters: { website: "none" }, ai: { question: "Family owned?" } }), /need a website/);
+  assert.throws(() => parseSearch({ ...minimal, ai: "Family owned?" }), /"ai" must be an object/);
+});

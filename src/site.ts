@@ -8,6 +8,7 @@
  * each was read on.
  */
 import { detectBookingSetup, mergeBookingSetup, type BookingSetup } from "./booking.ts";
+import { elements, openTags, safeDecode, stripTags, textOf } from "./html.ts";
 import { phonesIn } from "./phones.ts";
 
 export type SiteFindings = {
@@ -38,7 +39,7 @@ export type SiteFindings = {
 const attr = (tag: string, name: string): string | null =>
   new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i").exec(tag)?.slice(2).find((v) => v !== undefined) ?? null;
 
-const tagsOf = (html: string, el: string): string[] => html.match(new RegExp(`<${el}\\b[^>]*>`, "gi")) ?? [];
+const tagsOf = (html: string, el: string): string[] => openTags(html, el);
 
 function metaContent(html: string, keys: string[]): string | null {
   for (const tag of tagsOf(html, "meta")) {
@@ -52,9 +53,9 @@ function metaContent(html: string, keys: string[]): string | null {
 }
 
 const anchors = (html: string): { href: string; text: string }[] =>
-  [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].map((m) => ({
-    href: attr(m[1], "href") ?? "",
-    text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+  elements(html, "a").map((m) => ({
+    href: attr(m.attrs, "href") ?? "",
+    text: stripTags(m.inner).replace(/\s+/g, " ").trim().slice(0, 300),
   }));
 
 const abs = (href: string, base: string): string | null => {
@@ -88,14 +89,7 @@ const hostOf = (url: string | null): string => {
 
 /** The words a visitor sees: no scripts, styles or tags, squashed. */
 export function visibleText(html: string, cap = 6000): string {
-  return decodeEntities(
-    html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
-      .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<[^>]+>/g, " "),
-  )
+  return decodeEntities(textOf(html))
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, cap);
@@ -112,7 +106,7 @@ const JUNK_EMAIL =
 export function emailsIn(html: string): string[] {
   const out = new Set<string>();
   const decoded = decodeEntities(html);
-  for (const m of decoded.matchAll(/mailto:([^"'?>\s]+)/gi)) {
+  for (const m of decoded.matchAll(/mailto:([^"'?>\s]{1,320})/gi)) {
     // A stray "%" in a mailto link makes decodeURIComponent throw.
     let raw = m[1];
     try {
@@ -123,7 +117,11 @@ export function emailsIn(html: string): string[] {
     const e = raw.trim().toLowerCase().match(EMAIL)?.[0];
     if (e) out.add(e);
   }
-  for (const m of visibleText(decoded, 200_000).matchAll(EMAIL)) out.add(m[0].toLowerCase());
+  // Token by token, so a huge run of letters can't make the pattern backtrack across the page.
+  for (const token of visibleText(decoded, 200_000).split(/[\s<>"'(),;:[\]{}|\\]+/)) {
+    if (token.length > 254 || !token.includes("@")) continue;
+    for (const m of token.matchAll(EMAIL)) out.add(m[0].toLowerCase());
+  }
   return [...out].map((e) => e.replace(/\.+$/, "")).filter((e) => !JUNK_EMAIL.test(e) && e.length <= 80);
 }
 
@@ -225,7 +223,7 @@ export function readSite(html: string, url: string, country: string | null): Sit
   const found: { url: string; rank: number }[] = [];
   for (const a of anchors(html)) {
     if (!a.href || a.href.startsWith("#") || /^(mailto|tel|sms|javascript|whatsapp):/i.test(a.href)) continue;
-    const rank = NEXT_PAGE.findIndex((re) => re.test(a.text) || re.test(decodeURIComponent(a.href.replace(/%(?![0-9a-f]{2})/gi, "%25"))));
+    const rank = NEXT_PAGE.findIndex((re) => re.test(a.text) || re.test(safeDecode(a.href)));
     if (rank < 0) continue;
     const full = abs(a.href, url)?.split("#")[0];
     if (!full || full === here || hostOf(full) !== host || /\.(pdf|jpe?g|png|webp|gif|zip|docx?)$/i.test(new URL(full).pathname)) continue;
@@ -235,7 +233,7 @@ export function readSite(html: string, url: string, country: string | null): Sit
   const nextPages = found.slice(0, 2).map((f) => f.url);
 
   const siteName = metaContent(html, ["og:site_name", "application-name"]);
-  const title = metaContent(html, ["og:title"]) ?? /<title[^>]*>([^<]{1,200})/i.exec(html)?.[1] ?? null;
+  const title = metaContent(html, ["og:title"]) ?? /<title[^>]{0,300}>([^<]{1,200})/i.exec(html)?.[1] ?? null;
   const name = siteName ? decodeEntities(siteName).replace(/\s+/g, " ").trim() : title ? nameFromTitle(title, url) : null;
 
   return {

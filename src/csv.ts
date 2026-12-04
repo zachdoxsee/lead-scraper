@@ -51,7 +51,8 @@ export function rowOf(l: Lead): Record<Column, string> {
   const s = l.site;
   return {
     name: (b.osm?.name ?? s?.name ?? "").trim(),
-    website: s?.url ?? b.website ?? "",
+    // For Google rows only the site we actually read is written: Google's own website field is Places content.
+    website: s?.url ?? (b.source === "osm" ? (b.website ?? "") : ""),
     email: l.email ?? "",
     other_emails: l.otherEmails.join("; "),
     phone: l.phone ?? "",

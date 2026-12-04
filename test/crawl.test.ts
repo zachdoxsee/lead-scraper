@@ -33,7 +33,7 @@ test("robots.txt 404 allows; 503 or unreachable disallows (RFC 9309)", async () 
   const ok = await crawl("https://a.com/", { country: null, fetch: fakeFetch({ "https://a.com/robots.txt": text("", 404), "https://a.com/": HOME }) });
   assert.equal(ok.ok, true);
   const down = await crawl("https://b.com/", { country: null, fetch: fakeFetch({ "https://b.com/robots.txt": text("", 503), "https://b.com/": HOME }) });
-  assert.deepEqual(down, { ok: false, error: "robots.txt disallows" });
+  assert.deepEqual(down, { ok: false, error: "server error (http 503)" }, "a site that's down isn't reported as blocking us");
 });
 
 test("a redirect to a private address is blocked", async () => {
@@ -65,9 +65,46 @@ test("a body that never finishes times out instead of hanging", { timeout: 5_000
 });
 
 test("blocked hosts and own-site check", () => {
-  for (const h of ["localhost", "10.0.0.1", "192.168.1.1", "172.20.0.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "printer.local"]) assert.equal(blocked(h), true, h);
+  for (const h of ["localhost", "localhost.", "10.0.0.1", "192.168.1.1", "172.20.0.1", "169.254.169.254", "100.64.0.1", "::1", "[::1]", "::7f00:1", "::ffff:7f00:1", "64:ff9b::7f00:1", "fec0::1", "fe80::1", "fd00::1", "printer.local", "router.lan."]) assert.equal(blocked(h), true, h);
   for (const h of ["acme.com", "8.8.8.8", "172.32.0.1"]) assert.equal(blocked(h), false, h);
   assert.equal(isOwnSite("https://www.yelp.co.uk/biz/x"), false);
   assert.equal(isOwnSite("https://linktr.ee/acme"), false);
   assert.equal(isOwnSite("https://acme.com"), true);
+});
+
+test("a name that resolves to a private address is blocked, at every hop", async () => {
+  const lookup = async (host: string) => (host === "evil.example" || host === "rebind.example" ? ["127.0.0.1"] : ["93.184.216.34"]);
+  const f = fakeFetch({ "https://a.com/robots.txt": text("", 404), "https://a.com/": HOME, "https://evil.example/": HOME });
+  assert.deepEqual(await crawl("https://evil.example/", { country: null, fetch: f, lookup }), { ok: false, error: "blocked host" });
+  const hop = fakeFetch({ "https://a.com/robots.txt": text("", 404), "https://a.com/": redirect("https://rebind.example/") });
+  assert.deepEqual(await crawl("https://a.com/", { country: null, fetch: hop, lookup }), { ok: false, error: "blocked host" });
+  assert.ok(!hop.calls.some((c) => c.url.includes("rebind.example")), "never fetched");
+  const nx = async () => {
+    throw Object.assign(new Error("nx"), { code: "ENOTFOUND" });
+  };
+  assert.deepEqual(await crawl("https://gone.example/", { country: null, fetch: f, lookup: nx }), { ok: false, error: "unreachable" });
+});
+
+test("a site that's down or slow says so, rather than blaming robots.txt", async () => {
+  const dead = fakeFetch({});
+  assert.deepEqual(await crawl("https://dead.example/", { country: null, fetch: dead }), { ok: false, error: "unreachable" });
+});
+
+test("a broken redirect or a non-UTF-8 link never throws", async () => {
+  const bad = fakeFetch({ "https://a.com/robots.txt": text("", 404), "https://a.com/": new Response(null, { status: 302, headers: { location: "http://" } }) });
+  assert.deepEqual(await crawl("https://a.com/", { country: null, fetch: bad }), { ok: false, error: "bad redirect" });
+  const latin = fakeFetch({ "https://b.com/robots.txt": text("", 404), "https://b.com/": html(`<a href="/caf%E9">Café</a><a href="/contact%">Contact</a> hello@b.com`) });
+  const r = await crawl("https://b.com/", { country: null, fetch: latin });
+  assert.equal(r.ok, true);
+});
+
+test("a page in another encoding is read in that encoding", async () => {
+  const bytes = new Uint8Array([...Buffer.from("<html><head><title>Caf"), 0xe9, ...Buffer.from(" Lumi"), 0xe8, ...Buffer.from("re</title></head><body>x</body></html>")]);
+  const f = fakeFetch({ "https://c.com/robots.txt": text("", 404), "https://c.com/": new Response(bytes, { headers: { "content-type": "text/html; charset=iso-8859-1" } }) });
+  const r = await crawl("https://c.com/", { country: null, fetch: f });
+  assert.ok(r.ok && r.site.name === "Café Lumière", r.ok ? r.site.name ?? "" : r.error);
+});
+
+test("booking and listing platforms aren't anyone's own site", () => {
+  for (const u of ["https://booksy.com/en-us/123_fade-house", "https://www.vagaro.com/clipjoint", "https://www.opentable.com/r/joes", "https://www.fresha.com/a/x", "https://order.toasttab.com/online/joes"]) assert.equal(isOwnSite(u), false, u);
 });

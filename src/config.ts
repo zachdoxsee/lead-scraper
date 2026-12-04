@@ -104,6 +104,15 @@ export function parseSearch(raw: unknown, fallbackName = "search"): Search {
     return v;
   };
 
+  const int = (v: unknown, field: string, min: number, max: number): number | null => {
+    const n = num(v, field, min, max);
+    if (n !== null && !Number.isInteger(n)) {
+      problems.push(`"${field}" must be a whole number.`);
+      return null;
+    }
+    return n;
+  };
+
   const name = (str(r.name, "name", false) || fallbackName).replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "search";
   const what = str(r.what, "what", true);
   const where = list(r.where, "where");
@@ -122,8 +131,8 @@ export function parseSearch(raw: unknown, fallbackName = "search"): Search {
   const filters: Filters = {
     minRating: num(f.minRating, "filters.minRating", 0, 5),
     maxRating: num(f.maxRating, "filters.maxRating", 0, 5),
-    minReviews: num(f.minReviews, "filters.minReviews", 0, 10_000_000),
-    maxReviews: num(f.maxReviews, "filters.maxReviews", 0, 10_000_000),
+    minReviews: int(f.minReviews, "filters.minReviews", 0, 10_000_000),
+    maxReviews: int(f.maxReviews, "filters.maxReviews", 0, 10_000_000),
     operationalOnly: f.operationalOnly === undefined ? true : f.operationalOnly === true,
     storefront: oneOf(f.storefront, "filters.storefront", ["only", "exclude", "any"] as const, "any"),
     website: oneOf(f.website, "filters.website", ["required", "none", "any"] as const, "any"),
@@ -138,13 +147,15 @@ export function parseSearch(raw: unknown, fallbackName = "search"): Search {
   if (f.operationalOnly !== undefined && typeof f.operationalOnly !== "boolean") problems.push(`"filters.operationalOnly" must be true or false.`);
   if (filters.minRating !== null && filters.maxRating !== null && filters.minRating > filters.maxRating) problems.push(`"filters.minRating" is higher than "filters.maxRating".`);
   if (filters.minReviews !== null && filters.maxReviews !== null && filters.minReviews > filters.maxReviews) problems.push(`"filters.minReviews" is higher than "filters.maxReviews".`);
-  if (filters.website === "none" && (filters.email === "required" || filters.onlineBooking === "present" || filters.siteMentions.length)) {
-    problems.push(`"filters.website" is "none", but other filters need a website (email required, online booking, or site mentions). Only OpenStreetMap ever lists an email for a business without a website.`);
+  if (filters.website === "none" && (filters.email === "required" || filters.onlineBooking === "present" || filters.siteMentions.length || filters.builder.length || (r.ai !== undefined && r.ai !== null))) {
+    problems.push(`"filters.website" is "none", but other parts need a website (email required, online booking, site mentions, a website builder, or the AI question, which reads the site).`);
   }
 
   let ai: Search["ai"] = null;
   if (r.ai !== undefined && r.ai !== null) {
-    const a = r.ai as Record<string, unknown>;
+    if (typeof r.ai !== "object" || Array.isArray(r.ai)) problems.push(`"ai" must be an object like { "question": "Do they ...?" }.`);
+    const a = (typeof r.ai === "object" && !Array.isArray(r.ai) ? r.ai : {}) as Record<string, unknown>;
+    for (const k of Object.keys(a)) if (!["question", "keep"].includes(k)) problems.push(`Unknown field "ai.${k}". Allowed: question, keep.`);
     const question = str(a.question, "ai.question", true);
     const keep = oneOf(a.keep, "ai.keep", ["yes", "no", "any"] as const, "yes");
     if (question) ai = { question, keep };
@@ -153,9 +164,9 @@ export function parseSearch(raw: unknown, fallbackName = "search"): Search {
   const l = (r.limits ?? {}) as Record<string, unknown>;
   for (const k of Object.keys(l)) if (!(k in DEFAULT_LIMITS)) problems.push(`Unknown limit "${k}". Allowed: ${Object.keys(DEFAULT_LIMITS).join(", ")}.`);
   const limits = {
-    maxGoogleRequests: num(l.maxGoogleRequests, "limits.maxGoogleRequests", 1, 5000) ?? DEFAULT_LIMITS.maxGoogleRequests,
-    maxBusinesses: num(l.maxBusinesses, "limits.maxBusinesses", 1, 100_000) ?? DEFAULT_LIMITS.maxBusinesses,
-    maxAiChecks: num(l.maxAiChecks, "limits.maxAiChecks", 0, 100_000) ?? DEFAULT_LIMITS.maxAiChecks,
+    maxGoogleRequests: int(l.maxGoogleRequests, "limits.maxGoogleRequests", 1, 5000) ?? DEFAULT_LIMITS.maxGoogleRequests,
+    maxBusinesses: int(l.maxBusinesses, "limits.maxBusinesses", 1, 100_000) ?? DEFAULT_LIMITS.maxBusinesses,
+    maxAiChecks: int(l.maxAiChecks, "limits.maxAiChecks", 0, 100_000) ?? DEFAULT_LIMITS.maxAiChecks,
   };
 
   if (problems.length) throw new UserError(`The search file has ${problems.length === 1 ? "a problem" : `${problems.length} problems`}:\n${problems.map((p) => `  - ${p}`).join("\n")}`);

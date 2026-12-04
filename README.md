@@ -58,7 +58,8 @@ A CSV in `results/` that opens in Excel, Numbers or Google Sheets. One row per b
 3. **Removes duplicates** and anything that fails the filters it can check from the listing.
 4. **Reads each business's own website**: the home page and up to two more (contact, about,
    booking). Politely: it obeys robots.txt, reads six sites at a time and one page at a time per
-   site, waits at most 8 seconds a page, and never touches private or local network addresses.
+   site, and gives up on a slow page after 8 seconds. It checks where every web address points
+   (after DNS, at every redirect) and refuses private and local network addresses.
 5. **Checks every email's domain has a mail server**, and drops the ones that would bounce.
 6. **Filters on what the site says**, then asks your optional AI question.
 7. **Writes the spreadsheet** and a short summary: how many, how many with an email, and why the
@@ -89,7 +90,7 @@ A search is a small JSON file in `searches/`. Claude writes these for you; this 
 {
   "name": "roofers-austin",
   "what": "roofing contractor",
-  "osm": { "tags": ["craft=roofer"], "nameMatches": "roof" },
+  "osm": { "tags": ["craft=roofer"], "nameMatches": "roofing|roofer" },
   "where": ["Austin, TX", "Round Rock, TX"],
   "filters": { "website": "required", "onlineBooking": "none" },
   "ai": { "question": "Do they do commercial roofing?", "keep": "yes" },
@@ -100,9 +101,10 @@ A search is a small JSON file in `searches/`. Claude writes these for you; this 
 | Field | Meaning |
 | --- | --- |
 | `name` | Used in the file name of the results |
+| `notes` | Optional: a line for yourself about what the search is for |
 | `what` | The kind of business in words. Google searches for exactly this |
 | `osm.tags` | The OpenStreetMap tags for this kind of business (`craft=roofer`, `amenity=dentist`, `shop=bakery`). Several entries mean any of them. `key~pattern` matches a pattern (`cuisine~pizza`); `a=b&c=d` needs both |
-| `osm.nameMatches` | Also find businesses whose name matches this pattern, for kinds OpenStreetMap tags poorly |
+| `osm.nameMatches` | Also find businesses whose name matches this pattern (`"roofing\|roofer"`), for kinds OpenStreetMap tags poorly. Slower: a minute or two in a big city |
 | `where` | One or more places: a city, a neighbourhood, a county, a country |
 | `source` | `auto` (the default: Google when a key is set up, else OpenStreetMap), `osm` or `google` |
 | `ai` | A yes/no question about each business, answered from its website. `keep`: `yes` (default), `no` or `any` |
@@ -167,8 +169,8 @@ to filter and are never written out.
 
 Add `"ai": { "question": "..." }` to a search and Claude Haiku reads each business's website and
 answers yes, no or unsure, with a reason. Good for anything a keyword can't catch: "Is this a
-family-owned business?", "Do they work on Teslas?", "Do they offer financing?". It costs roughly 5
-cents per 100 businesses.
+family-owned business?", "Do they work on Teslas?", "Do they offer financing?". It costs roughly 3
+to 5 cents per 100 businesses.
 
 It uses the Anthropic API, which is separate from a Claude.ai or Claude Code subscription. Sign in
 once with Anthropic's CLI, `ant` (on a Mac: `brew install anthropics/tap/ant`):
@@ -208,7 +210,7 @@ Please keep it that way: don't raise the speed or work around a site that blocks
 | --- | --- |
 | "could mean several places" | Add the state or country: "Springfield, IL" |
 | "Couldn't find a place called..." | Check the spelling, or name a bigger place |
-| OpenStreetMap "busy" or "ran out of time" | Wait a few minutes; or search fewer, smaller places |
+| OpenStreetMap "busy" or "ran out of time" | Wait a few minutes; drop `nameMatches`; or search smaller places |
 | Very few businesses | Add `nameMatches`, more tags, or nearby places; or use Google Maps |
 | Phone numbers lose the `+` in Excel | Open the file with Google Sheets, or import it with the phone columns as text |
 | A Google error | The message says what to fix (key, API not enabled, billing, quota) |

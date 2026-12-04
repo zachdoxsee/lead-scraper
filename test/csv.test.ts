@@ -82,3 +82,9 @@ test("chooseEmail prefers the site's own-domain address and keeps the rest", () 
   assert.deepEqual(others.sort(), ["joe@gmail.com", "office@example-roofing.com"]);
   assert.deepEqual(chooseEmail([], null, null), { email: null, others: [] });
 });
+
+test("a Google row whose site couldn't be read doesn't carry Google's website field", () => {
+  const g = lead({ business: business({ source: "google", sourceId: "ChIJx", osm: undefined, website: "https://from-google.example" }), site: null, siteNote: "timed out" });
+  assert.equal(rowOf(g).website, "");
+  assert.equal(rowOf(lead({ site: null })).website, "https://example-roofing.com", "OpenStreetMap's website field may be kept");
+});

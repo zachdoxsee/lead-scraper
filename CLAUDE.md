@@ -32,7 +32,10 @@ Fields (the README has the full tables):
 - `osm.tags`: OpenStreetMap tags for the type (guide below). Always fill this in, even when Google
   is set up: it's the fallback.
 - `osm.nameMatches`: a case-insensitive pattern on names (`"detail|ceramic"`) for types OSM tags
-  poorly. It only finds businesses that have some shop/craft/office/amenity tag.
+  poorly. It only finds businesses that have some shop/craft/office/amenity tag. Make it specific:
+  `"roofing|roofer"`, not `"roof"` (which also finds rooftop bars and the Red Roof Inn). It makes
+  the OpenStreetMap search slower, a minute or two in a big city, so leave it out when the tags
+  already cover the kind of business.
 - `where`: a list of places. Name the state or country (`"Portland, OR"`, `"Perth, Australia"`). For
   a metro area, list the main cities. A whole state or country on OpenStreetMap can time out: split
   it into cities.
@@ -91,6 +94,11 @@ obvious next step: loosen or tighten a filter, add places, add an AI question, o
 If OpenStreetMap found few businesses, say why that happens (community data, coverage varies) and
 offer: more tags or `nameMatches`, nearby places, or Google Maps.
 
+The `site_note` column says why a site wasn't read: "no website listed", "not the business's own
+site" (a Facebook or booking-platform page), "robots.txt disallows" (the site asked tools like this
+not to read it), "unreachable", "timed out", "http 403" and so on. Pass that on plainly; don't
+offer to get around a site that blocks the tool.
+
 The file opens in Excel, Numbers or Google Sheets. `open results/<file>.csv` opens it on a Mac.
 
 ## Google Maps setup (only when they want it)
@@ -118,7 +126,7 @@ anthropics/tap/ant` on a Mac) and approve in the browser tab. They paste nothing
 Second choice: an `ANTHROPIC_API_KEY` from platform.claude.com/settings/keys, which they put in
 `.env` themselves. Also tell them: if Claude Code warns that its own `/login` is expiring or has
 ended, run `/login` before going on, or Claude Code can switch to this sign-in without asking and
-bill the conversation to that Console account. It costs roughly 5 cents per 100 businesses.
+bill the conversation to that Console account. It costs roughly 3 to 5 cents per 100 businesses.
 
 ## Rules
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { geocode, resetRateLimit } from "../src/geocode.ts";
 import { UserError } from "../src/http.ts";
-import { fakeFetch, json } from "./helpers.ts";
+import { fakeFetch, html, json } from "./helpers.ts";
 
 const AUSTIN = {
   display_name: "Austin, Travis County, Texas, United States",
@@ -47,13 +47,21 @@ test("waits at least a second between requests", async () => {
 });
 
 test("an ambiguous name lists the candidates instead of guessing", async () => {
-  const spring = (state: string, importance: number) => ({ ...AUSTIN, osm_id: importance * 1000, display_name: `Springfield, ${state}, United States`, importance });
-  const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": json([spring("Illinois", 0.62), spring("Missouri", 0.6), spring("Massachusetts", 0.59), spring("Ohio", 0.4)]) });
+  // Different places: boxes far apart.
+  const spring = (state: string, importance: number, lat: number) => ({
+    ...AUSTIN,
+    osm_id: importance * 1000,
+    display_name: `Springfield, ${state}, United States`,
+    importance,
+    boundingbox: [String(lat), String(lat + 0.2), "-90", "-89.8"],
+  });
+  const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": json([spring("Illinois", 0.62, 39.7), spring("Missouri", 0.6, 37.1), spring("Massachusetts", 0.59, 42.1), spring("Ohio", 0.4, 39.9)]) });
   await assert.rejects(geocode("Springfield", { fetch: f, cachePath: tmpCache() }), (e: Error) => {
     assert.ok(e instanceof UserError);
     assert.match(e.message, /Illinois/);
     assert.match(e.message, /Massachusetts/);
     assert.doesNotMatch(e.message, /Ohio/);
+    assert.match(e.message, /like "Springfield, Illinois"/);
     return true;
   });
 });
@@ -74,4 +82,18 @@ test("a single point gets a usable box, not a dot", async () => {
 
 test("rate limiting from Nominatim is a plain message", async () => {
   await assert.rejects(geocode("X", { fetch: fakeFetch({ "https://nominatim.openstreetmap.org/*": json({}, 429) }), cachePath: tmpCache() }), /slow down/);
+});
+
+test("one place found twice (centre point and boundary) is not ambiguous, and the boundary is used", async () => {
+  const point = { display_name: "Manchester, Lancashire, Greater Manchester, England, M60 2UH, United Kingdom", boundingbox: ["53.3194892", "53.6394892", "-2.4051148", "-2.0851148"], osm_type: "node", osm_id: 294001443, importance: 0.74, address: { country_code: "gb" } };
+  const boundary = { display_name: "Manchester, Greater Manchester, England, United Kingdom", boundingbox: ["53.3401044", "53.5445923", "-2.3199185", "-2.1468288"], osm_type: "relation", osm_id: 146656, importance: 0.74, address: { country_code: "gb" } };
+  const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": json([point, boundary]) });
+  const area = await geocode("Manchester, UK", { fetch: f, cachePath: tmpCache() });
+  assert.equal(area.osmRelation, 146656);
+  assert.equal(area.label, "Manchester, Greater Manchester, England, United Kingdom");
+});
+
+test("a garbled answer from the map service is a plain message", async () => {
+  const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": html("<html>Captive portal</html>") });
+  await assert.rejects(geocode("Leeds", { fetch: f, cachePath: tmpCache() }), (e: Error) => e instanceof UserError && /something unexpected/.test(e.message));
 });

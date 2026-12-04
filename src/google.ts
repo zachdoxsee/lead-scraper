@@ -167,9 +167,10 @@ export async function searchGoogle(
           includePureServiceAreaBusinesses: opts.storefront !== "only",
           ...(pageToken ? { pageToken } : {}),
         }),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch {
-      throw new UserError("Couldn't reach Google Places. Check the internet connection and try again.");
+      throw new UserError("Couldn't reach Google Places, or it didn't answer. Check the internet connection and try again.");
     }
     const body = (await res.json().catch(() => null)) as { places?: RawPlace[]; nextPageToken?: string } | null;
     if (!res.ok) throw googleError(res.status, body);

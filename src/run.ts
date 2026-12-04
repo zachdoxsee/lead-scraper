@@ -45,6 +45,8 @@ export type RunOptions = {
   ai?: AiClient;
   sleep?: (ms: number) => Promise<void>;
   crawlTimeoutMs?: number;
+  /** DNS for the private-address check; see CrawlOptions.lookup. */
+  lookup?: (host: string) => Promise<string[]>;
   /** Websites read at once. */
   concurrency?: number;
 };
@@ -149,6 +151,7 @@ function describeFilters(s: Search): string[] {
 
 export async function run(search: Search, env: Env, opts: RunOptions = {}): Promise<RunSummary> {
   const r = opts.reporter ?? consoleReporter();
+  const leads: (Lead | undefined)[] = [];
   const now = opts.now ?? (() => new Date());
   const fetchImpl = opts.fetch ?? fetch;
   const cacheDir = opts.cacheDir ?? ".cache";
@@ -174,86 +177,19 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     r.line(`Note: ratings, reviews and storefront come from Google Maps, so those filters are skipped on OpenStreetMap.`);
   }
 
-  // ── 1. Areas and businesses ──────────────────────────────────────────────
-  const found: { b: Business; country: string | null }[] = [];
-  const seenIds = new Set<string>();
-  const seenHosts = new Set<string>();
-  let passing = 0;
-  const add = (b: Business, country: string | null) => {
-    if (seenIds.has(`${b.source}:${b.sourceId}`)) return;
-    seenIds.add(`${b.source}:${b.sourceId}`);
-    // The same business listed twice (two areas, or a chain's locations sharing one site): keep one.
-    const host = b.website && isOwnSite(/^https?:/i.test(b.website) ? b.website : `https://${b.website}`) ? hostOf(b.website) : null;
-    if (host && seenHosts.has(host)) {
-      dropped["same website as another listing"] = (dropped["same website as another listing"] ?? 0) + 1;
-      return;
-    }
-    if (host) seenHosts.add(host);
-    found.push({ b, country });
-    if (passesSource(b, search.filters).ok) passing++;
-  };
-
+  // ── 1. Places ────────────────────────────────────────────────────────
+  // All looked up first, so a place that needs fixing stops the run before anything is spent.
   for (const where of search.where) {
-    if (signal?.aborted) break;
     const area = await orAbort(geocode(where, { fetch: fetchImpl, cachePath: join(cacheDir, "geocode.json"), sleep: opts.sleep }), signal);
     if (area === ABORTED) break;
     summary.areas.push(area);
     r.line(`📍 ${where}  →  ${area.label}`);
-    if (opts.dryRun) continue;
-
-    if (source === "osm") {
-      const got = await orAbort(searchOsm(area, search.osm, { fetch: fetchImpl, sleep: opts.sleep }), signal);
-      if (got === ABORTED) break;
-      for (const b of got) add(b, area.country);
-      r.line(`   ${plural(got.length, "business", "businesses")} on OpenStreetMap`);
-      continue;
-    }
-
-    const left = search.limits.maxGoogleRequests - summary.googleRequests;
-    if (left <= 0) {
-      r.line(`   Skipped: this run's ${search.limits.maxGoogleRequests} Google requests are used up ("limits.maxGoogleRequests").`);
-      continue;
-    }
-    const enough = search.limits.maxBusinesses - passing;
-    if (enough <= 0) {
-      r.line(`   Skipped: already found ${search.limits.maxBusinesses} businesses ("limits.maxBusinesses").`);
-      continue;
-    }
-    const got = await orAbort(
-      searchGoogle(area, search.what, {
-        key: env.GOOGLE_MAPS_API_KEY!.trim(),
-        perRunCap: left,
-        monthlyCap: cap,
-        usagePath,
-        storefront: search.filters.storefront,
-        enough,
-        counts: (b) => !seenIds.has(`google:${b.sourceId}`) && passesSource(b, search.filters).ok,
-        fetch: fetchImpl,
-        now,
-        onProgress: (p) => r.status(`   ${plural(p.requests, "Google request")} · ${plural(p.found, "business", "businesses")} found`),
-      }),
-      signal,
-    );
-    if (got === ABORTED) break;
-    summary.googleRequests += got.requests;
-    for (const b of got.businesses) add(b, area.country);
-    r.status(`   ${plural(got.businesses.length, "business", "businesses")} on Google Maps (${plural(got.requests, "request")})`, true);
-    const pct = Math.round(got.coveredShare * 100);
-    if (got.stoppedBy === "run cap") {
-      r.line(`   Stopped at this run's limit of ${search.limits.maxGoogleRequests} Google requests, with about ${pct}% of the area searched. Raise "limits.maxGoogleRequests" to search the rest.`);
-    } else if (got.stoppedBy === "monthly cap") {
-      r.line(`   Stopped at the monthly safety limit of ${cap} Google requests, with about ${pct}% of the area searched. It resets next month, or change GOOGLE_MONTHLY_CAP in .env.`);
-    } else if (got.stoppedBy === "error") {
-      r.line(`   Google stopped answering partway (about ${pct}% of the area searched): ${got.problem}`);
-    }
   }
-  summary.found = found.length;
   if (signal?.aborted) {
     summary.interrupted = true;
     r.line(`Stopped before any website was read, so there's nothing to save yet.`);
     return summary;
   }
-
   if (opts.dryRun) {
     r.line(`Dry run: the places above are what will be searched. Nothing else was fetched.`);
     if (source === "google") {
@@ -262,15 +198,98 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     return summary;
   }
 
-  // ── 2. Filters on the listing ───────────────────────────────────────────
-  let toCheck = found.filter(({ b }) => drop(passesSource(b, search.filters)));
+  // ── 2. Businesses: filtered on what the listing says, without repeats ──
+  const found: { b: Business; country: string | null }[] = [];
+  const seenIds = new Set<string>();
+  const seenHosts = new Set<string>();
+  const add = (b: Business, country: string | null) => {
+    const id = `${b.source}:${b.sourceId}`;
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+    summary.found++;
+    // Filters before repeats: a closed or low-rated listing mustn't push out an open one sharing its website.
+    if (!drop(passesSource(b, search.filters))) return;
+    // The same business listed twice (two areas, or a chain's locations sharing one site): keep one.
+    const host = b.website && isOwnSite(/^https?:/i.test(b.website) ? b.website : `https://${b.website}`) ? hostOf(b.website) : null;
+    if (host && seenHosts.has(host)) return void drop({ ok: false, why: "same website as another listing" });
+    if (host) seenHosts.add(host);
+    found.push({ b, country });
+  };
+
+  let stopSearching = false;
+  for (const area of summary.areas) {
+    if (signal?.aborted || stopSearching) break;
+    const at = `   ${area.query}:`;
+    try {
+      if (source === "osm") {
+        r.status(`${at} searching OpenStreetMap${search.osm.nameMatches ? " (name patterns can take a minute or two)" : ""}…`);
+        const got = await orAbort(searchOsm(area, search.osm, { fetch: fetchImpl, sleep: opts.sleep }), signal);
+        if (got === ABORTED) break;
+        for (const b of got) add(b, area.country);
+        r.status(`${at} ${plural(got.length, "business", "businesses")} on OpenStreetMap`, true);
+        continue;
+      }
+
+      const left = search.limits.maxGoogleRequests - summary.googleRequests;
+      if (left <= 0) {
+        r.line(`${at} skipped, this run's ${search.limits.maxGoogleRequests} Google requests are used up ("limits.maxGoogleRequests").`);
+        continue;
+      }
+      const enough = search.limits.maxBusinesses - found.length;
+      if (enough <= 0) {
+        r.line(`${at} skipped, already found ${search.limits.maxBusinesses} businesses ("limits.maxBusinesses").`);
+        continue;
+      }
+      const got = await orAbort(
+        searchGoogle(area, search.what, {
+          key: env.GOOGLE_MAPS_API_KEY!.trim(),
+          perRunCap: left,
+          monthlyCap: cap,
+          usagePath,
+          storefront: search.filters.storefront,
+          enough,
+          counts: (b) => !seenIds.has(`google:${b.sourceId}`) && passesSource(b, search.filters).ok,
+          fetch: fetchImpl,
+          now,
+          onProgress: (p) => r.status(`${at} ${plural(p.requests, "Google request")} · ${plural(p.found, "business", "businesses")} found`),
+        }),
+        signal,
+      );
+      if (got === ABORTED) break;
+      summary.googleRequests += got.requests;
+      for (const b of got.businesses) add(b, area.country);
+      r.status(`${at} ${plural(got.businesses.length, "business", "businesses")} on Google Maps (${plural(got.requests, "request")})`, true);
+      const pct = Math.round(got.coveredShare * 100);
+      if (got.stoppedBy === "run cap") {
+        r.line(`   Stopped at this run's limit of ${search.limits.maxGoogleRequests} Google requests, with about ${pct}% of the area searched. Raise "limits.maxGoogleRequests" to search the rest.`);
+      } else if (got.stoppedBy === "monthly cap") {
+        r.line(`   Stopped at the monthly safety limit of ${cap} Google requests, with about ${pct}% of the area searched. It resets next month, or change GOOGLE_MONTHLY_CAP in .env.`);
+        stopSearching = true;
+      } else if (got.stoppedBy === "error") {
+        r.line(`   Google stopped answering partway (about ${pct}% of the area searched): ${got.problem}`);
+        stopSearching = true;
+      }
+    } catch (err) {
+      // Nothing found yet: it's a setup problem, say so. Otherwise keep what the earlier places found.
+      if (!(err instanceof UserError) || !summary.found) throw err;
+      r.line(`${at} skipped. ${err.message}`);
+      if (source === "google") stopSearching = true;
+    }
+  }
+  if (signal?.aborted) {
+    summary.interrupted = true;
+    r.line(`Stopped before any website was read, so there's nothing to save yet.`);
+    return summary;
+  }
+
+  let toCheck = found;
   if (toCheck.length > search.limits.maxBusinesses) {
     r.line(`Checking the first ${search.limits.maxBusinesses} of ${toCheck.length} ("limits.maxBusinesses" in the search file).`);
     toCheck = toCheck.slice(0, search.limits.maxBusinesses);
   }
   summary.checked = toCheck.length;
   if (!toCheck.length) {
-    r.line(`No businesses to check. ${found.length ? "The filters left none." : "Nothing was found in these places: try a wider area or other tags."}`);
+    r.line(`No businesses to check. ${summary.found ? "The filters left none." : "Nothing was found in these places: try a wider area or other tags."}`);
     return finish();
   }
 
@@ -283,44 +302,54 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     return mx.get(domain)!;
   };
   const readWebsites = search.filters.website !== "none";
-  const leads: (Lead | undefined)[] = new Array(toCheck.length);
   let emails = 0;
   const progress = counter(r, toCheck.length, (n) => `   ${n}/${toCheck.length} checked · ${plural(emails, "email")} found`);
   r.line(readWebsites ? `🌐 Reading ${plural(toCheck.length, "website")} (${opts.concurrency ?? 6} at a time, robots.txt respected)` : `Checking ${plural(toCheck.length, "business", "businesses")}`);
+
+  const checkOne = async (b: Business, country: string | null): Promise<Lead> => {
+    let site: Lead["site"] = null;
+    let siteNote: string | null = null;
+    let sources: Record<string, string> = {};
+    if (!b.website) siteNote = "no website listed";
+    else if (readWebsites) {
+      const c = await crawl(b.website, { fetch: fetchImpl, robots, country, timeoutMs: opts.crawlTimeoutMs, lookup: opts.lookup });
+      if (c.ok) ({ site, sources } = c);
+      else siteNote = c.error;
+    }
+    const siteUrl = site?.url ?? b.website;
+    const { email: first, others } = chooseEmail(site?.emails ?? [], b.osm?.email ?? null, siteUrl);
+    const candidates = first ? [first, ...others] : [];
+    const hosts = await Promise.all(candidates.map(mailHostOf));
+    const deliverable = candidates.filter((_, k) => hosts[k] !== "none");
+    const email = pickEmail(deliverable, siteUrl);
+    const phones = [...new Set([...(site?.phones ?? []), ...normalizePhones(b.osm?.phone, country)])];
+    return {
+      business: b,
+      site,
+      siteNote,
+      email,
+      otherEmails: deliverable.filter((e) => e !== email),
+      emailFoundOn: email ? (sources[email] ?? (site?.emails.includes(email) ? site.url : "OpenStreetMap")) : null,
+      mailHost: email ? hosts[candidates.indexOf(email)] : null,
+      phone: phones[0] ?? null,
+      otherPhones: phones.slice(1),
+      ai: null,
+    };
+  };
 
   const work = pool(
     toCheck,
     opts.concurrency ?? 6,
     async ({ b, country }, i) => {
-      let site: Lead["site"] = null;
-      let siteNote: string | null = null;
-      let sources: Record<string, string> = {};
-      if (!b.website) siteNote = "no website listed";
-      else if (readWebsites) {
-        const c = await crawl(b.website, { fetch: fetchImpl, robots, country, timeoutMs: opts.crawlTimeoutMs });
-        if (c.ok) ({ site, sources } = c);
-        else siteNote = c.error;
+      let lead: Lead;
+      try {
+        lead = await checkOne(b, country);
+      } catch {
+        // One strange business must never end the run.
+        lead = { business: b, site: null, siteNote: "couldn't be checked", email: null, otherEmails: [], emailFoundOn: null, mailHost: null, phone: null, otherPhones: [], ai: null };
       }
-      const siteUrl = site?.url ?? b.website;
-      const { email: first, others } = chooseEmail(site?.emails ?? [], b.osm?.email ?? null, siteUrl);
-      const candidates = first ? [first, ...others] : [];
-      const hosts = await Promise.all(candidates.map(mailHostOf));
-      const deliverable = candidates.filter((_, k) => hosts[k] !== "none");
-      const email = pickEmail(deliverable, siteUrl);
-      const phones = [...new Set([...(site?.phones ?? []), ...normalizePhones(b.osm?.phone, country)])];
-      if (email) emails++;
-      leads[i] = {
-        business: b,
-        site,
-        siteNote,
-        email,
-        otherEmails: deliverable.filter((e) => e !== email),
-        emailFoundOn: email ? (sources[email] ?? (site?.emails.includes(email) ? site.url : "OpenStreetMap")) : null,
-        mailHost: email ? hosts[candidates.indexOf(email)] : null,
-        phone: phones[0] ?? null,
-        otherPhones: phones.slice(1),
-        ai: null,
-      };
+      leads[i] = lead;
+      if (lead.email) emails++;
       progress.tick();
     },
     signal,
@@ -334,12 +363,17 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
   let kept = leads.filter((l): l is Lead => !!l && drop(passesSite(l, search.filters)));
 
   // ── 5. The AI question ──────────────────────────────────────────────────
-  if (search.ai && kept.length && !summary.interrupted) {
+  if (search.ai && kept.length && summary.interrupted) {
+    r.line(`The AI question was skipped because the run was stopped early: the spreadsheet has every business that passed the other filters.`);
+  } else if (search.ai && kept.length) {
     const { question, keep } = search.ai;
     const ask = kept.slice(0, search.limits.maxAiChecks);
     const unchecked = kept.length - ask.length;
     r.line(`🤖 Asking Claude about ${plural(ask.length, "business", "businesses")}${unchecked ? ` (the first ${search.limits.maxAiChecks}: "limits.maxAiChecks")` : ""}`);
     let skipped: string | null = null;
+    let failed = 0;
+    let firstFailure = "";
+    const withText = ask.filter((l) => l.site).length;
     const client = opts.ai ?? makeClient();
     const aiProgress = counter(r, ask.length, (n) => `   ${n}/${ask.length} answered`);
     try {
@@ -353,6 +387,8 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
               l.ai = await askAi(question, { name: l.business.osm?.name ?? l.site.name, website: l.site.url, text: l.site.text }, client);
             } catch (err) {
               if (err instanceof UserError) throw err;
+              failed++;
+              firstFailure ||= ((err as Error)?.message ?? String(err)).replace(/\s+/g, " ").slice(0, 200);
               l.ai = { answer: "unsure", reason: "The AI check failed for this business." };
             }
           }
@@ -360,21 +396,27 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
         },
         signal,
       );
-      if ((await orAbort(asking, signal)) === ABORTED) summary.interrupted = true;
-      else aiProgress.finish();
+      if ((await orAbort(asking, signal)) === ABORTED) {
+        summary.interrupted = true;
+        r.line(`Stopped: saving what's done so far.`);
+      } else aiProgress.finish();
     } catch (err) {
       if (!(err instanceof UserError)) throw err;
       skipped = err.message;
     }
+    if (!skipped && withText && failed === withText) skipped = `every AI request failed (${firstFailure}).`;
     if (skipped) {
       for (const l of kept) l.ai = null;
       r.line(`The AI check was skipped: ${skipped}`);
       r.line(`The spreadsheet has every business that passed the other filters.`);
-    } else if (keep !== "any") {
-      kept = kept.filter((l) => {
-        if (!l.ai) return drop({ ok: false, why: `not asked ("limits.maxAiChecks")` });
-        return drop(l.ai.answer === keep ? { ok: true } : { ok: false, why: `AI answered ${l.ai.answer}` });
-      });
+    } else {
+      if (failed) r.line(`   The AI check failed for ${plural(failed, "business", "businesses")} (${firstFailure}); they're marked unsure.`);
+      if (keep !== "any") {
+        kept = kept.filter((l) => {
+          if (!l.ai) return drop({ ok: false, why: summary.interrupted ? "not asked (stopped early)" : `not asked ("limits.maxAiChecks")` });
+          return drop(l.ai.answer === keep ? { ok: true } : { ok: false, why: `AI answered ${l.ai.answer}` });
+        });
+      }
     }
   }
 
@@ -405,9 +447,8 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     if (reasons.length) r.line(`   Left out: ${reasons.map(([why, n]) => `${n} ${why}`).join(", ")}`);
     if (source === "google") {
       r.line(`   Google requests: ${summary.googleRequests} this run, ${usedThisMonth(usagePath, now())} of the ${cap} monthly safety limit used.`);
-    } else if (summary.file) {
-      r.line(`   Business listings © OpenStreetMap contributors (ODbL).`);
     }
+    if (summary.file) r.line(`   ${source === "osm" ? "Business listings" : "Place lookup"} © OpenStreetMap contributors (ODbL).`);
     return summary;
   }
 }

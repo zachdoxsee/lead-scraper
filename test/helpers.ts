@@ -19,7 +19,7 @@ export function fakeFetch(routes: Record<string, Handler | Response | string>): 
     if (r instanceof Response) {
       // A fresh copy per call, so a test can fetch the same canned answer twice.
       const empty = r.status === 204 || (r.status >= 300 && r.status < 400);
-      return new Response(empty ? null : await r.clone().text(), { status: r.status, headers: r.headers });
+      return new Response(empty ? null : await r.clone().arrayBuffer(), { status: r.status, headers: r.headers });
     }
     return r({ url, init });
   }) as Fetch & { calls: typeof calls };

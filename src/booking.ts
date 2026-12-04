@@ -12,6 +12,8 @@
  * Calendly") is not a tool, and HTML comments are dropped first.
  */
 
+import { elements, openTags, removeBetween, textOf } from "./html.ts";
+
 export type BookingSetup = {
   /** TOOLS key, or null. */
   tool: string | null;
@@ -102,10 +104,10 @@ export const FORM_TOOLS: readonly Sig[] = [
   { key: "cognito", name: "Cognito Forms", url: /\bcognitoforms\.com(?:[/?#]|$)/i },
   { key: "formstack", name: "Formstack", url: /\bformstack\.com(?:[/?#]|$)/i },
   { key: "hubspot", name: "HubSpot", url: /\bhsforms\.(?:net|com)(?:[/?#]|$)/i },
-  { key: "gravity_forms", name: "Gravity Forms", marker: /\bclass\s*=\s*["'][^"']*\bgform_wrapper\b/i },
-  { key: "contact_form_7", name: "Contact Form 7", marker: /\bclass\s*=\s*["'][^"']*\bwpcf7-form\b/i },
-  { key: "wpforms", name: "WPForms", marker: /\bclass\s*=\s*["'][^"']*\bwpforms-form\b/i },
-  { key: "squarespace_form", name: "Squarespace form", marker: /\bclass\s*=\s*["'][^"']*\bsqs-block-form\b/i },
+  { key: "gravity_forms", name: "Gravity Forms", marker: /\bclass\s*=\s*["'][^"']{0,500}\bgform_wrapper\b/i },
+  { key: "contact_form_7", name: "Contact Form 7", marker: /\bclass\s*=\s*["'][^"']{0,500}\bwpcf7-form\b/i },
+  { key: "wpforms", name: "WPForms", marker: /\bclass\s*=\s*["'][^"']{0,500}\bwpforms-form\b/i },
+  { key: "squarespace_form", name: "Squarespace form", marker: /\bclass\s*=\s*["'][^"']{0,500}\bsqs-block-form\b/i },
   { key: "wix_form", name: "Wix form", marker: /14ce1214-b278-a7e4-1373-00cebd1bef7c|225dd912-7dea-4738-8688-4b8c6955ffc2/i },
 ];
 
@@ -117,7 +119,7 @@ export const formToolName = (key: string | null | undefined): string | null => b
 
 // ─── reading the markup ─────────────────────────────────────────────────────
 
-const ATTR_URL = /\b(?:src|href|action|data-src|data-url|data-href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+const ATTR_URL = /\b(?:src|href|action|data-src|data-url|data-href)\s*=\s*(?:"([^"]{0,2048})"|'([^']{0,2048})')/gi;
 
 /** Every URL the page's attributes carry. */
 export function attributeUrls(html: string): string[] {
@@ -125,7 +127,7 @@ export function attributeUrls(html: string): string[] {
 }
 
 function generatorOf(html: string): string {
-  for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
+  for (const tag of openTags(html, "meta")) {
     if (!/\bname\s*=\s*["']generator["']/i.test(tag)) continue;
     const c = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
     if (c) return c[1] ?? c[2] ?? "";
@@ -158,27 +160,27 @@ function builderIn(html: string, urls: string[]): string | null {
 
 /** The page's forms that take a request: a textarea, or three or more fields; never search, sign-in, cart or a newsletter box. */
 function requestForms(html: string): string[] {
-  return [...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)]
-    .filter(([, attrs, inner]) => {
+  return elements(html, "form")
+    .filter(({ attrs, inner }) => {
       const action = /\baction\s*=\s*["']([^"']*)/i.exec(attrs)?.[1] ?? "";
       if (/\brole\s*=\s*["']search/i.test(attrs) || /\/(search|cart|login|account|subscribe|newsletter)\b/i.test(action)) return false;
       if (/\btype\s*=\s*["'](search|password)["']/i.test(inner) || /\bname\s*=\s*["'](s|q)["']/i.test(inner)) return false;
       if (/<textarea\b/i.test(inner)) return true;
-      const fields = (inner.match(/<input\b[^>]*>/gi) ?? []).filter((t) => !/\btype\s*=\s*["']?(hidden|submit|button|checkbox|radio|image|reset)\b/i.test(t));
+      const fields = openTags(inner, "input").filter((t) => !/\btype\s*=\s*["']?(hidden|submit|button|checkbox|radio|image|reset)\b/i.test(t));
       return fields.length + (inner.match(/<select\b/gi) ?? []).length >= 3;
     })
-    .map(([whole]) => whole);
+    .map(({ attrs, inner }) => `<form${attrs}>${inner}</form>`);
 }
 
 const QUOTE_WORDS = /\b(quotes?|estimates?)\b/i;
-const strip = (s: string) => s.replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ");
+const strip = (s: string) => textOf(s);
 
 /**
  * One page's booking setup. `pageUrl` lets a Wix site's own booking pages
  * (/book-online) count as Wix Bookings.
  */
 export function detectBookingSetup(rawHtml: string, pageUrl?: string | null): BookingSetup {
-  const html = rawHtml.replace(/<!--[\s\S]*?-->/g, " ");
+  const html = removeBetween(rawHtml, "<!--", "-->");
   const urls = attributeUrls(html);
   const builder = builderIn(rawHtml, pageUrl ? [pageUrl, ...urls] : urls);
   const host = (() => {

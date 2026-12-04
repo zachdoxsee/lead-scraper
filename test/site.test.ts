@@ -68,3 +68,12 @@ test("mergeFindings keeps the first page's name and unions contacts", () => {
   assert.equal(m.name, "Acme Roofing");
   assert.deepEqual(m.emails, ["info@acme.com", "office@acme.com"]);
 });
+
+test("a hostile page of unclosed tags is read in well under a second per pass, not minutes", () => {
+  const chunk = `<a href="x <script <!-- <form <meta content="y <title <style <noscript class="z href="q mailto:mailto: `;
+  const page = chunk.repeat(Math.ceil((768 * 1024) / chunk.length)) + "a".repeat(50_000) + "@" + "b".repeat(50_000);
+  const t0 = performance.now();
+  readSite(page, "https://hostile.example/", "US");
+  const ms = performance.now() - t0;
+  assert.ok(ms < 3000, `took ${Math.round(ms)} ms`);
+});

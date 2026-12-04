@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildOverpassQuery, searchOsm, tagFilter } from "../src/osm.ts";
 import type { Area } from "../src/business.ts";
+import { UserError } from "../src/http.ts";
 import { fakeFetch, json, text } from "./helpers.ts";
 
 const CITY: Area = { query: "Austin, TX", label: "Austin", country: "US", bbox: { south: 30.1, west: -97.9, north: 30.5, east: -97.5 }, osmRelation: 113314 };
@@ -29,7 +30,8 @@ test("query follows the real border for a relation, a box otherwise", () => {
   assert.match(q, /^\[out:json\]\[timeout:\d+\];/);
   assert.match(q, /area\(id:3600113314\)->\.a;/);
   assert.match(q, /nwr\["craft"="roofer"\]\(area\.a\);/);
-  assert.match(q, /nwr\["shop"\]\["name"~"roof",i\]\(area\.a\);/);
+  assert.match(q, /\(\n  nwr\["shop"\]\(area\.a\);[\s\S]*\)->\.b;/);
+  assert.match(q, /nwr\.b\["name"~"roof",i\];/);
   assert.match(q, /out center tags;$/);
   const b = buildOverpassQuery(BOX, { tags: ["craft=roofer"] });
   assert.doesNotMatch(b, /area\(/);
@@ -68,4 +70,13 @@ test("a busy server: waits, tries the next one once, then gives a plain message"
 
 test("nothing to look for is a plain message", async () => {
   await assert.rejects(searchOsm(CITY, { tags: [] }, { fetch: fakeFetch({}) }), /no "osm.tags"/);
+});
+
+test("an XML error page or a 502 counts as busy and moves to the next server; garbage is a plain message", async () => {
+  const xml = new Response(`<?xml version="1.0"?><osm><remark>runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout</remark></osm>`, { status: 200 });
+  const f = fakeFetch({ "https://a.example/api": xml, "https://b.example/api": new Response("bad gateway", { status: 502 }) });
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] }), (e: Error) => e instanceof UserError && /busy/.test(e.message));
+  assert.equal(f.calls.length, 2);
+  const junk = fakeFetch({ "https://a.example/api": new Response("<html>Login to the hotel wifi</html>", { status: 200 }) });
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: junk, sleep: async () => {}, mirrors: ["https://a.example/api"] }), (e: Error) => e instanceof UserError && /something unexpected/.test(e.message));
 });

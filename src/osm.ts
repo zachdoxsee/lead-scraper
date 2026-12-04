@@ -17,6 +17,7 @@ export type OsmSpec = {
   nameMatches?: string;
 };
 
+const TIMEOUT_S = 180;
 const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
 
 /** Keys that mark a thing as a business, used to keep a name match from finding streets and parks. */
@@ -63,12 +64,14 @@ export function buildOverpassQuery(area: Area, spec: OsmSpec): string {
   const scope = area.osmRelation ? "(area.a)" : `(${area.bbox.south},${area.bbox.west},${area.bbox.north},${area.bbox.east})`;
   const lines: string[] = [];
   for (const t of spec.tags) lines.push(`  nwr${tagFilter(t)}${scope};`);
-  if (spec.nameMatches?.trim()) {
-    for (const k of BUSINESS_KEYS) lines.push(`  nwr[${quote(k)}]["name"~${quote(spec.nameMatches.trim())},i]${scope};`);
-  }
+  const name = spec.nameMatches?.trim();
+  // A name pattern is slow on the server, so it only runs over the area's businesses, collected first.
+  const collect = name ? ["(", ...BUSINESS_KEYS.map((k) => `  nwr[${quote(k)}]${scope};`), ")->.b;"] : [];
+  if (name) lines.push(`  nwr.b["name"~${quote(name)},i];`);
   return [
-    "[out:json][timeout:120];",
+    `[out:json][timeout:${TIMEOUT_S}];`,
     ...(area.osmRelation ? [`area(id:${3600000000 + area.osmRelation})->.a;`] : []),
+    ...collect,
     "(",
     ...lines,
     ");",
@@ -117,29 +120,42 @@ export async function searchOsm(
   for (let i = 0; i < Math.min(servers.length, 2); i++) {
     if (i > 0) await (opts.sleep ?? realSleep)(5000);
     let res: Response;
+    let body: string;
     try {
       res = await (opts.fetch ?? fetch)(servers[i], {
         method: "POST",
         headers: { "user-agent": UA, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
         body: `data=${encodeURIComponent(query)}`,
+        signal: AbortSignal.timeout((TIMEOUT_S + 30) * 1000),
       });
+      body = await res.text();
     } catch {
-      lastProblem = "couldn't be reached";
+      lastProblem = "couldn't be reached, or stopped answering";
       continue;
     }
-    if (res.status === 429 || res.status === 504 || res.status === 503) {
-      lastProblem = res.status === 429 ? "is busy (too many requests)" : "timed out";
+    if ([429, 502, 503, 504].includes(res.status)) {
+      lastProblem = res.status === 429 ? "is busy (too many requests)" : "is busy or down";
       continue;
     }
-    if (!res.ok) {
-      const body = (await res.text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 200);
-      throw new UserError(`OpenStreetMap's search server rejected the query (${res.status}). ${body}`);
+    let data: { elements?: Element[]; remark?: string } | null = null;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      // Overpass reports some failures as an XML or HTML page, even with [out:json].
+      const words = body.replace(/<[^>]{0,200}>/g, " ").replace(/\s+/g, " ").trim();
+      if (/timed? ?out|timeout|rate_limited|too many|dispatcher|load|busy/i.test(words)) {
+        lastProblem = "is busy";
+        continue;
+      }
+      throw new UserError(`OpenStreetMap's search server sent back something unexpected (${res.status}): ${words.slice(0, 200)}`);
     }
-    const data = (await res.json()) as { elements?: Element[]; remark?: string };
-    if (data.remark && /runtime error|timed out|out of memory/i.test(data.remark)) {
-      throw new UserError(`OpenStreetMap's search ran out of time on "${area.query}". Try a smaller area, or fewer tags.`);
+    if (!res.ok) throw new UserError(`OpenStreetMap's search server rejected the query (${res.status}). ${String(data?.remark ?? "").slice(0, 200)}`);
+    if (data?.remark && /runtime error|timed out|out of memory/i.test(data.remark)) {
+      throw new UserError(
+        `OpenStreetMap's search ran out of time on "${area.query}". ${spec.nameMatches ? `Name patterns ("nameMatches") are the slow part: try without one, or` : "Try"} a smaller area, or split it into several places.`,
+      );
     }
-    return toBusinesses(data.elements ?? [], spec);
+    return toBusinesses(data?.elements ?? [], spec);
   }
   throw new UserError(`OpenStreetMap's search server ${lastProblem}. Wait a few minutes and run it again.`);
 }

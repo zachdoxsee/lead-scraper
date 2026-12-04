@@ -57,19 +57,52 @@ export function toArea(query: string, r: Result): Area {
   };
 }
 
+type Box = { s: number; n: number; w: number; e: number };
+const boxOf = (r: Result): Box => {
+  const [s, n, w, e] = r.boundingbox.map(Number);
+  return { s, n, w, e };
+};
+const inside = (lat: number, lon: number, b: Box) => lat >= b.s && lat <= b.n && lon >= b.w && lon <= b.e;
+/** One result's middle lies inside the other's box: the same place (a city's centre point and its boundary). */
+const samePlace = (a: Result, b: Result) => {
+  const [ba, bb] = [boxOf(a), boxOf(b)];
+  return inside((ba.s + ba.n) / 2, (ba.w + ba.e) / 2, bb) || inside((bb.s + bb.n) / 2, (bb.w + bb.e) / 2, ba);
+};
+
+/** The results about as well known as the top one, grouped into distinct places. */
+function places(results: Result[]): Result[][] {
+  const top = results[0]?.importance ?? 0;
+  const close = top > 0 ? results.filter((r) => (r.importance ?? 0) >= top * 0.9) : results.slice(0, 1);
+  const groups: Result[][] = [];
+  for (const r of close) {
+    const g = groups.find((x) => samePlace(x[0], r));
+    if (g) g.push(r);
+    else groups.push([r]);
+  }
+  return groups;
+}
+
 /**
  * Two different places that are both about as well known as each other
- * ("Springfield") need the person to say which. A clear favourite ("Paris")
- * doesn't.
+ * ("Springfield") need the person to say which. A clear favourite ("Paris"),
+ * or one place found twice (a centre point and a boundary), doesn't.
  */
 export function ambiguous(results: Result[]): Result[] | null {
   if (results.length < 2) return null;
-  const top = results[0].importance ?? 0;
-  if (top <= 0) return null;
-  const close = results.filter((r) => (r.importance ?? 0) >= top * 0.9);
-  const distinct = [...new Map(close.map((r) => [r.display_name, r])).values()];
-  return distinct.length >= 2 ? distinct.slice(0, 5) : null;
+  const groups = places(results);
+  return groups.length >= 2 ? groups.map((g) => g[0]).slice(0, 5) : null;
 }
+
+/** The result to use: within the top place, a boundary beats a point, so the search follows the real border. */
+export function best(results: Result[]): Result {
+  const group = places(results)[0] ?? [results[0]];
+  return group.find((r) => r.osm_type === "relation") ?? group[0];
+}
+
+const regionOf = (displayName: string): string => {
+  const parts = displayName.split(",").map((p) => p.trim()).filter((p) => p && !/\d/.test(p));
+  return parts.length >= 3 ? `${parts[0]}, ${parts[parts.length - 2]}` : parts.join(", ");
+};
 
 export async function geocode(
   query: string,
@@ -85,27 +118,32 @@ export async function geocode(
   if (lastRequest && wait > 0) await (opts.sleep ?? realSleep)(wait);
   lastRequest = now();
 
-  const base = (opts.baseUrl ?? process.env.NOMINATIM_URL ?? "https://nominatim.openstreetmap.org").replace(/\/+$/, "");
+  const base = (opts.baseUrl || process.env.NOMINATIM_URL || "https://nominatim.openstreetmap.org").replace(/\/+$/, "");
   const url = `${base}/search?${new URLSearchParams({ q: query, format: "jsonv2", limit: "5", addressdetails: "1" })}`;
   let res: Response;
   try {
-    res = await (opts.fetch ?? fetch)(url, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "en" } });
+    res = await (opts.fetch ?? fetch)(url, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "en" }, signal: AbortSignal.timeout(30_000) });
   } catch {
     throw new UserError(`Couldn't reach the map service to look up "${query}". Check the internet connection and try again.`);
   }
   if (res.status === 429 || res.status === 403) throw new UserError(`The free map service (Nominatim) is asking us to slow down. Wait a few minutes and run it again.`);
   if (!res.ok) throw new UserError(`The map service answered ${res.status} when looking up "${query}". Try again in a minute.`);
-  const results = (await res.json()) as Result[];
+  let results: Result[];
+  try {
+    results = JSON.parse(await res.text()) as Result[];
+  } catch {
+    throw new UserError(`The map service sent back something unexpected when looking up "${query}". Try again in a minute.`);
+  }
   if (!Array.isArray(results) || !results.length) {
     throw new UserError(`Couldn't find a place called "${query}". Check the spelling, or add the state or country (like "${query}, USA").`);
   }
   const many = ambiguous(results);
   if (many) {
     throw new UserError(
-      `"${query}" could mean several places:\n${many.map((r) => `  - ${r.display_name}`).join("\n")}\nAdd the state, region or country to "where", like "${query}, ${many[0].display_name.split(",").slice(-2, -1)[0]?.trim() ?? "USA"}".`,
+      `"${query}" could mean several places:\n${many.map((r) => `  - ${r.display_name}`).join("\n")}\nSay which in "where", like "${regionOf(many[0].display_name)}".`,
     );
   }
-  const area = toArea(query, results[0]);
+  const area = toArea(query, best(results));
   try {
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify({ ...cache, [key]: area }, null, 2));

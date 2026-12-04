@@ -92,7 +92,8 @@ test("OpenStreetMap end to end: finds, dedupes, reads sites, checks mail servers
   const o = opts({ fetch: f });
   const s = await run(roofers(), {}, o);
   assert.equal(s.source, "osm");
-  assert.equal(s.found, 5, "Alpha Roofing North shares alpha-roofing.example, so it's one listing");
+  assert.equal(s.found, 6);
+  assert.equal(s.checked, 5, "Alpha Roofing North shares alpha-roofing.example, so it's one business");
   assert.equal(s.dropped["same website as another listing"], 1);
   assert.equal(s.file, join(dir, "results", "roofers-2026-12-05-1432.csv"));
   const rows = readCsv(s.file!);
@@ -232,4 +233,47 @@ test("command-line flags", () => {
   assert.throws(() => parseArgs(["a.json", "--source", "bing"]), /"osm" or "google"/);
   assert.throws(() => parseArgs(["a.json", "--fast"]), /Unknown option --fast/);
   assert.throws(() => parseArgs(["a.json", "b.json"]), /one search file/);
+});
+
+test("filters come before repeats: a closed listing doesn't push out the open one with the same website", async () => {
+  const places: FakePlace[] = [
+    { id: "ChIJold", lat: 30.1, lng: -97.9, websiteUri: "https://alpha-roofing.example", rating: 4.9, userRatingCount: 10, businessStatus: "CLOSED_PERMANENTLY" },
+    { id: "ChIJnew", lat: 30.3, lng: -97.7, websiteUri: "https://alpha-roofing.example", rating: 4.9, userRatingCount: 10 },
+  ];
+  const google = fakePlaces(places, { key: "k" });
+  const site = fakeFetch(routes());
+  const f = ((url: string, init?: RequestInit) => (url === ENDPOINT ? google(url, init) : site(url, init))) as Fetch;
+  const s = await run(roofers(), { GOOGLE_MAPS_API_KEY: "k" }, opts({ fetch: f }));
+  assert.deepEqual(readCsv(s.file!).map((r) => r.source_id), ["ChIJnew"]);
+  assert.deepEqual(s.dropped, { closed: 1 });
+});
+
+test("businesses whose website is a page on a booking platform aren't merged into one", async () => {
+  const barbers = {
+    elements: [
+      node(20, { name: "Fade House", shop: "hairdresser", website: "https://booksy.com/en-us/1_fade-house" }),
+      node(21, { name: "Clip Joint", shop: "hairdresser", website: "https://booksy.com/en-us/2_clip-joint" }),
+    ],
+  };
+  const s = await run(roofers({ osm: { tags: ["shop=hairdresser"] } }), {}, opts({ fetch: fakeFetch(routes({ [OVERPASS]: json(barbers) })) }));
+  const rows = readCsv(s.file!);
+  assert.deepEqual(rows.map((r) => r.name), ["Fade House", "Clip Joint"]);
+  assert.equal(rows[0].site_note, "not the business's own site");
+});
+
+test("a place that fails after another found businesses is skipped, and the rest is saved", async () => {
+  let n = 0;
+  const f = fakeFetch(routes({ [OVERPASS]: () => (n++ === 0 ? json(overpass) : new Response(JSON.stringify({ remark: "runtime error: Query timed out" }), { status: 200 })) }));
+  const o = opts({ fetch: f });
+  const s = await run(roofers({ where: ["Testville, TX", "Otherville, TX"] }), {}, o);
+  assert.equal(readCsv(s.file!).length, 5);
+  assert.ok(o.reporter.lines.some((l) => /Otherville, TX: skipped\. OpenStreetMap's search ran out of time/.test(l)));
+});
+
+test("an AI check that fails for every business is reported and skipped, not counted as 'unsure'", async () => {
+  const down = { messages: { parse: async () => { throw new Error("Connection error."); } } } as never;
+  const o = opts({ fetch: fakeFetch(routes()), ai: down });
+  const s = await run(roofers({ ai: { question: "Metal roofs?" } }), {}, o);
+  assert.equal(readCsv(s.file!).length, 5);
+  assert.ok(o.reporter.lines.some((l) => /AI check was skipped: every AI request failed \(Connection error\.\)/.test(l)));
 });
