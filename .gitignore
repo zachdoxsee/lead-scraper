@@ -1,0 +1,10 @@
+node_modules/
+results/
+.cache/
+.env
+.env.*
+!.env.example
+.google-usage.json
+notes/
+.DS_Store
+coverage/

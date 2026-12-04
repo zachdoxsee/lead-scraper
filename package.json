@@ -1,0 +1,26 @@
+{
+  "name": "lead-scraper",
+  "version": "1.0.0",
+  "description": "Find local businesses of any kind, anywhere, and get their contact details from their own websites as a spreadsheet. Built to be run by Claude Code.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "find": "tsx src/cli.ts",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "libphonenumber-js": "^1.13.18",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^7.0.2"
+  }
+}
