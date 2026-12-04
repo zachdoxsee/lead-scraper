@@ -52,7 +52,7 @@ export function passesSite(lead: Lead, f: Filters): Verdict {
   }
   if (f.builder.length && !(site?.booking.builder && f.builder.includes(site.booking.builder))) return drop("different website builder");
   if (f.siteMentions.length) {
-    if (!site) return drop("website couldn't be read");
+    if (!site) return drop(hasSite ? "website couldn't be read" : "no website");
     const missing = f.siteMentions.find((m) => !mentions(site.text, m));
     if (missing) return drop(`site doesn't mention "${missing}"`);
   }

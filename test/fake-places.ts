@@ -18,7 +18,7 @@ export const googleErrorBody = (code: number, status: string, message: string, r
   error: { code, message, status, details: reason ? [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason, domain: "googleapis.com", metadata: { service: "places.googleapis.com" } }] : [] },
 });
 
-export function fakePlaces(places: FakePlace[], o: { key?: string; failWith?: { status: number; body: unknown } } = {}): Fetch & { requests: { headers: Record<string, string>; body: Record<string, unknown> }[] } {
+export function fakePlaces(places: FakePlace[], o: { key?: string; failWith?: { status: number; body: unknown }; failAfter?: number } = {}): Fetch & { requests: { headers: Record<string, string>; body: Record<string, unknown> }[] } {
   const requests: { headers: Record<string, string>; body: Record<string, unknown> }[] = [];
   const tokens = new Map<string, { params: string; offset: number }>();
   const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -27,7 +27,7 @@ export function fakePlaces(places: FakePlace[], o: { key?: string; failWith?: { 
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     requests.push({ headers, body });
-    if (o.failWith) return reply(o.failWith.status, o.failWith.body);
+    if (o.failWith && requests.length > (o.failAfter ?? 0)) return reply(o.failWith.status, o.failWith.body);
     if (headers["x-goog-api-key"] !== (o.key ?? "test-key")) return reply(400, googleErrorBody(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.", "API_KEY_INVALID"));
     if (!headers["x-goog-fieldmask"]) return reply(400, googleErrorBody(400, "INVALID_ARGUMENT", "FieldMask is a required parameter."));
     const { pageToken, pageSize, maxResultCount, ...rest } = body as { pageToken?: string; pageSize?: number; maxResultCount?: number; [k: string]: unknown };

@@ -72,6 +72,7 @@ test("builder, site mentions and site not-mentions", () => {
   assert.equal(why(passesSite(lead(), f({ siteMentions: ["roof repair", "Testville"] }))), "kept");
   assert.equal(why(passesSite(lead(), f({ siteMentions: ["roof repair", "solar"] }))), `site doesn't mention "solar"`);
   assert.equal(why(passesSite(lead({ site: null }), f({ siteMentions: ["roof"] }))), "website couldn't be read");
+  assert.equal(why(passesSite(lead({ site: null, business: business({ website: null }) }), f({ siteMentions: ["roof"] }))), "no website");
   assert.equal(why(passesSite(lead(), f({ siteNotMentions: ["franchise", "replacement"] }))), `site mentions "replacement"`);
   assert.equal(why(passesSite(lead({ site: null }), f({ siteNotMentions: ["franchise"] }))), "kept");
 });

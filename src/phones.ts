@@ -33,3 +33,15 @@ export function phonesIn(html: string, country: string | null): string[] {
   }
   return [...out].slice(0, 5);
 }
+
+/** A number as a listing wrote it ("+1 512-555-0123", "030 1234567;030 7654321"), as E.164. */
+export function normalizePhones(raw: string | null | undefined, country: string | null): string[] {
+  if (!raw) return [];
+  const cc = (country?.toUpperCase() || undefined) as CountryCode | undefined;
+  const out: string[] = [];
+  for (const part of raw.split(/[;,/]/)) {
+    const p = parsePhoneNumberFromString(part.trim(), cc);
+    if (p?.isValid() && !fictional(p.number) && !out.includes(p.number)) out.push(p.number);
+  }
+  return out;
+}

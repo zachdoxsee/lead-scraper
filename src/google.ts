@@ -109,7 +109,14 @@ export function startBoxes(b: BBox): BBox[] {
 }
 
 export type GoogleProgress = { requests: number; found: number; boxesLeft: number };
-export type GoogleResult = { businesses: Business[]; requests: number; coveredShare: number; stoppedBy: null | "run cap" | "monthly cap" | "enough businesses" };
+export type GoogleResult = {
+  businesses: Business[];
+  requests: number;
+  coveredShare: number;
+  stoppedBy: null | "run cap" | "monthly cap" | "enough businesses" | "error";
+  /** When Google failed partway through: what to fix. The businesses already found are kept. */
+  problem: string | null;
+};
 
 export async function searchGoogle(
   area: Area,
@@ -120,8 +127,9 @@ export async function searchGoogle(
     monthlyCap: number;
     usagePath: string;
     storefront: "only" | "exclude" | "any";
-    /** Stop once this many different businesses are found. */
+    /** Stop once this many different businesses are found (that pass `counts`, when given). */
     enough?: number;
+    counts?: (b: Business) => boolean;
     fetch?: Fetch;
     now?: () => Date;
     onProgress?: (p: GoogleProgress) => void;
@@ -134,6 +142,8 @@ export async function searchGoogle(
   let covered = 0;
   let requests = 0;
   let stoppedBy: GoogleResult["stoppedBy"] = null;
+  let problem: string | null = null;
+  let counted = 0;
 
   const page = async (box: BBox, pageToken?: string): Promise<{ places: RawPlace[]; next: string | null } | null> => {
     if (requests >= opts.perRunCap) {
@@ -172,14 +182,26 @@ export async function searchGoogle(
     let token: string | undefined;
     let more = false;
     for (let i = 0; i < PAGES; i++) {
-      const got = await page(box, token);
+      let got: Awaited<ReturnType<typeof page>>;
+      try {
+        got = await page(box, token);
+      } catch (err) {
+        // A failure on the first request means a setup problem: say so. Later, keep what was found.
+        if (!(err instanceof UserError) || !found.size) throw err;
+        stoppedBy = "error";
+        problem = err.message;
+        break outer;
+      }
       if (!got) break outer;
       for (const p of got.places) {
         count++;
-        if (!found.has(p.id)) found.set(p.id, toBusiness(p));
+        if (found.has(p.id)) continue;
+        const b = toBusiness(p);
+        found.set(p.id, b);
+        if (!opts.counts || opts.counts(b)) counted++;
       }
       opts.onProgress?.({ requests, found: found.size, boxesLeft: stack.length });
-      if (opts.enough && found.size >= opts.enough) {
+      if (opts.enough && counted >= opts.enough) {
         stoppedBy = "enough businesses";
         break outer;
       }
@@ -194,5 +216,5 @@ export async function searchGoogle(
       covered += areaOf(box);
     }
   }
-  return { businesses: [...found.values()], requests, coveredShare: stoppedBy ? Math.min(1, covered / total) : 1, stoppedBy };
+  return { businesses: [...found.values()], requests, coveredShare: stoppedBy ? Math.min(1, covered / total) : 1, stoppedBy, problem };
 }

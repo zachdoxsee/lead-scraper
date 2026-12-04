@@ -88,7 +88,12 @@ export function toCsv(leads: Lead[]): string {
 
 /** The best email across the site and OpenStreetMap, the rest as extras. */
 export function chooseEmail(siteEmails: string[], osmEmail: string | null, siteUrl: string | null): { email: string | null; others: string[] } {
-  const all = [...new Set([...siteEmails, ...(osmEmail ? [osmEmail.toLowerCase().trim()] : [])])];
+  // OpenStreetMap's email tag can hold several ("a@x.com;b@x.com"), sometimes with "mailto:".
+  const fromOsm = (osmEmail ?? "")
+    .split(/[;,\s]+/)
+    .map((e) => e.trim().toLowerCase().replace(/^mailto:/, ""))
+    .filter((e) => /^[^@\s]+@[^@\s]+\.[a-z]{2,24}$/.test(e));
+  const all = [...new Set([...siteEmails, ...fromOsm])];
   const email = pickEmail(all, siteUrl);
   return { email, others: all.filter((e) => e !== email) };
 }

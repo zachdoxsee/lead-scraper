@@ -114,3 +114,19 @@ test("boxes wider than Google allows are cut into strips", () => {
   assert.equal(strips[0].west, -170);
   assert.equal(strips[3].east, 170);
 });
+
+test("a failure partway through keeps what was found and says what went wrong", async () => {
+  const f = fakePlaces(spread(150, CITY.bbox), { failAfter: 4, failWith: { status: 429, body: googleErrorBody(429, "RESOURCE_EXHAUSTED", "Quota exceeded", "RATE_LIMIT_EXCEEDED") } });
+  const r = await searchGoogle(CITY, "x", base(f));
+  assert.equal(r.stoppedBy, "error");
+  assert.ok(r.businesses.length >= 60);
+  assert.match(r.problem ?? "", /quota|limit/i);
+  assert.ok(r.coveredShare < 1);
+});
+
+test("enough counts only the businesses that would be kept", async () => {
+  const places = spread(40, CITY.bbox).map((p, i) => ({ ...p, rating: i % 2 ? 4.9 : 3.0 }));
+  const r = await searchGoogle(CITY, "x", base(fakePlaces(places), { enough: 15, counts: (b) => (b.facts.rating ?? 0) >= 4.5 }));
+  assert.equal(r.stoppedBy, "enough businesses");
+  assert.ok(r.businesses.filter((b) => (b.facts.rating ?? 0) >= 4.5).length >= 15);
+});
