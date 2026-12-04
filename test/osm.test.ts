@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildOverpassQuery, searchOsm, tagFilter } from "../src/osm.ts";
+import type { Area } from "../src/business.ts";
+import { fakeFetch, json, text } from "./helpers.ts";
+
+const CITY: Area = { query: "Austin, TX", label: "Austin", country: "US", bbox: { south: 30.1, west: -97.9, north: 30.5, east: -97.5 }, osmRelation: 113314 };
+const BOX: Area = { ...CITY, osmRelation: null };
+
+const ELEMENTS = {
+  elements: [
+    { type: "node", id: 1, lat: 30.2, lon: -97.7, tags: { name: "Lone Star Roofing", craft: "roofer", website: "lonestarroofing.example", phone: "+1 512 867 5309", "addr:housenumber": "12", "addr:street": "Main St", "addr:city": "Austin", "addr:postcode": "78701" } },
+    { type: "way", id: 2, center: { lat: 30.3, lon: -97.8 }, tags: { name: "Hill Country Roofs", craft: "roofer", "contact:website": "https://hcroofs.example", "contact:email": "hello@hcroofs.example" } },
+    { type: "node", id: 3, lat: 30.2, lon: -97.7, tags: { craft: "roofer" } },
+    { type: "node", id: 1, lat: 30.2, lon: -97.7, tags: { name: "Lone Star Roofing", craft: "roofer" } },
+  ],
+};
+
+test("tag filters: key=value, key alone, patterns, several joined, quotes escaped", () => {
+  assert.equal(tagFilter("craft=roofer"), `["craft"="roofer"]`);
+  assert.equal(tagFilter("shop"), `["shop"]`);
+  assert.equal(tagFilter("cuisine~pizza"), `["cuisine"~"pizza",i]`);
+  assert.equal(tagFilter("amenity=restaurant&cuisine=pizza"), `["amenity"="restaurant"]["cuisine"="pizza"]`);
+  assert.equal(tagFilter('name=Joe"s'), `["name"="Joe\\"s"]`);
+});
+
+test("query follows the real border for a relation, a box otherwise", () => {
+  const q = buildOverpassQuery(CITY, { tags: ["craft=roofer"], nameMatches: "roof" });
+  assert.match(q, /^\[out:json\]\[timeout:\d+\];/);
+  assert.match(q, /area\(id:3600113314\)->\.a;/);
+  assert.match(q, /nwr\["craft"="roofer"\]\(area\.a\);/);
+  assert.match(q, /nwr\["shop"\]\["name"~"roof",i\]\(area\.a\);/);
+  assert.match(q, /out center tags;$/);
+  const b = buildOverpassQuery(BOX, { tags: ["craft=roofer"] });
+  assert.doesNotMatch(b, /area\(/);
+  assert.match(b, /nwr\["craft"="roofer"\]\(30\.1,-97\.9,30\.5,-97\.5\);/);
+});
+
+test("parses nodes and ways, keeps OSM's name, phone, email and address, drops nameless and repeats", async () => {
+  const f = fakeFetch({ "https://overpass-api.de/api/interpreter": json(ELEMENTS) });
+  const found = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f });
+  assert.equal(found.length, 2);
+  assert.deepEqual(found[0], {
+    source: "osm",
+    sourceId: "node/1",
+    mapsLink: "https://www.openstreetmap.org/node/1",
+    website: "lonestarroofing.example",
+    osm: { name: "Lone Star Roofing", phone: "+1 512 867 5309", email: null, address: "12 Main St, Austin, 78701" },
+    facts: { rating: null, reviews: null, operational: true, storefront: null, types: ["craft=roofer"] },
+  });
+  assert.equal(found[1].website, "https://hcroofs.example");
+  assert.equal(found[1].osm?.email, "hello@hcroofs.example");
+  const sent = f.calls[0];
+  assert.equal(sent.init?.method, "POST");
+  assert.match(String(sent.init?.body), /^data=/);
+  assert.match((sent.init?.headers as Record<string, string>)["user-agent"], /^lead-scraper\//);
+});
+
+test("a busy server: waits, tries the next one once, then gives a plain message", async () => {
+  const waits: number[] = [];
+  const f = fakeFetch({ "https://a/*": text("busy", 429), "https://b/*": json(ELEMENTS) });
+  const found = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, mirrors: ["https://a/i", "https://b/i"], sleep: async (ms) => void waits.push(ms) });
+  assert.equal(found.length, 2);
+  assert.deepEqual(waits, [5000]);
+  const down = fakeFetch({ "https://a/*": text("", 504), "https://b/*": text("", 429) });
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: down, mirrors: ["https://a/i", "https://b/i"], sleep: async () => {} }), /busy|timed out/);
+});
+
+test("nothing to look for is a plain message", async () => {
+  await assert.rejects(searchOsm(CITY, { tags: [] }, { fetch: fakeFetch({}) }), /no "osm.tags"/);
+});

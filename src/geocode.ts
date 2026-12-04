@@ -1,0 +1,121 @@
+/**
+ * Turns "Austin, TX" into a map box, using OpenStreetMap's Nominatim, free and
+ * without a key. Its usage policy is followed to the letter:
+ * https://operations.osmfoundation.org/policies/nominatim/
+ *   - at most one request a second (enforced here, across the whole run);
+ *   - a User-Agent that names this app;
+ *   - results cached locally (.cache/geocode.json), so an area is looked up
+ *     once, not on every run;
+ *   - only a handful of lookups per run (one per area in the search file).
+ * NOMINATIM_URL points it at another Nominatim server.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { Area } from "./business.ts";
+import { UA, UserError, sleep as realSleep, type Fetch } from "./http.ts";
+
+type Result = {
+  display_name: string;
+  boundingbox: [string, string, string, string];
+  osm_type?: string;
+  osm_id?: number;
+  importance?: number;
+  address?: { country_code?: string };
+};
+
+const MIN_GAP_MS = 1100;
+/** A village found as a single point gets a tiny box: grow it to about 5 km either side. */
+const MIN_HALF_SIDE = 0.05;
+let lastRequest = 0;
+
+const keyOf = (q: string) => q.trim().toLowerCase().replace(/\s+/g, " ");
+
+function readCache(path: string): Record<string, Area> {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as Record<string, Area>;
+  } catch {
+    return {};
+  }
+}
+
+export function toArea(query: string, r: Result): Area {
+  const [s, n, w, e] = r.boundingbox.map(Number);
+  const grow = (lo: number, hi: number, limit: number): [number, number] => {
+    if ((hi - lo) / 2 >= MIN_HALF_SIDE) return [lo, hi];
+    const mid = (lo + hi) / 2;
+    const half = Math.max((hi - lo) / 2, MIN_HALF_SIDE);
+    return [Math.max(-limit, mid - half), Math.min(limit, mid + half)];
+  };
+  const [south, north] = grow(s, n, 90);
+  const [west, east] = grow(w, e, 180);
+  return {
+    query,
+    label: r.display_name,
+    country: r.address?.country_code?.toUpperCase() ?? null,
+    bbox: { south, west, north, east },
+    osmRelation: r.osm_type === "relation" && typeof r.osm_id === "number" ? r.osm_id : null,
+  };
+}
+
+/**
+ * Two different places that are both about as well known as each other
+ * ("Springfield") need the person to say which. A clear favourite ("Paris")
+ * doesn't.
+ */
+export function ambiguous(results: Result[]): Result[] | null {
+  if (results.length < 2) return null;
+  const top = results[0].importance ?? 0;
+  if (top <= 0) return null;
+  const close = results.filter((r) => (r.importance ?? 0) >= top * 0.9);
+  const distinct = [...new Map(close.map((r) => [r.display_name, r])).values()];
+  return distinct.length >= 2 ? distinct.slice(0, 5) : null;
+}
+
+export async function geocode(
+  query: string,
+  opts: { fetch?: Fetch; cachePath?: string; sleep?: (ms: number) => Promise<void>; now?: () => number; baseUrl?: string } = {},
+): Promise<Area> {
+  const cachePath = opts.cachePath ?? ".cache/geocode.json";
+  const cache = readCache(cachePath);
+  const key = keyOf(query);
+  if (cache[key]) return { ...cache[key], query };
+
+  const now = opts.now ?? Date.now;
+  const wait = MIN_GAP_MS - (now() - lastRequest);
+  if (lastRequest && wait > 0) await (opts.sleep ?? realSleep)(wait);
+  lastRequest = now();
+
+  const base = (opts.baseUrl ?? process.env.NOMINATIM_URL ?? "https://nominatim.openstreetmap.org").replace(/\/+$/, "");
+  const url = `${base}/search?${new URLSearchParams({ q: query, format: "jsonv2", limit: "5", addressdetails: "1" })}`;
+  let res: Response;
+  try {
+    res = await (opts.fetch ?? fetch)(url, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "en" } });
+  } catch {
+    throw new UserError(`Couldn't reach the map service to look up "${query}". Check the internet connection and try again.`);
+  }
+  if (res.status === 429 || res.status === 403) throw new UserError(`The free map service (Nominatim) is asking us to slow down. Wait a few minutes and run it again.`);
+  if (!res.ok) throw new UserError(`The map service answered ${res.status} when looking up "${query}". Try again in a minute.`);
+  const results = (await res.json()) as Result[];
+  if (!Array.isArray(results) || !results.length) {
+    throw new UserError(`Couldn't find a place called "${query}". Check the spelling, or add the state or country (like "${query}, USA").`);
+  }
+  const many = ambiguous(results);
+  if (many) {
+    throw new UserError(
+      `"${query}" could mean several places:\n${many.map((r) => `  - ${r.display_name}`).join("\n")}\nAdd the state, region or country to "where", like "${query}, ${many[0].display_name.split(",").slice(-2, -1)[0]?.trim() ?? "USA"}".`,
+    );
+  }
+  const area = toArea(query, results[0]);
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true });
+    writeFileSync(cachePath, JSON.stringify({ ...cache, [key]: area }, null, 2));
+  } catch {
+    // A read-only folder only costs a repeat lookup next time.
+  }
+  return area;
+}
+
+/** For tests: forget when the last request was made. */
+export function resetRateLimit(): void {
+  lastRequest = 0;
+}
