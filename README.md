@@ -210,7 +210,8 @@ Please keep it that way: don't raise the speed or work around a site that blocks
 | --- | --- |
 | "could mean several places" | Add the state or country: "Springfield, IL" |
 | "Couldn't find a place called..." | Check the spelling, or name a bigger place |
-| OpenStreetMap "busy" or "ran out of time" | Wait a few minutes; drop `nameMatches`; or search smaller places |
+| OpenStreetMap servers "busy or having trouble" | The free public servers are shared and sometimes overloaded. Wait a few minutes and run it again |
+| OpenStreetMap "ran out of time" | Drop `nameMatches`, or split the area into smaller places |
 | Very few businesses | Add `nameMatches`, more tags, or nearby places; or use Google Maps |
 | Phone numbers lose the `+` in Excel | Open the file with Google Sheets, or import it with the phone columns as text |
 | A Google error | The message says what to fix (key, API not enabled, billing, quota) |

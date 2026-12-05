@@ -91,6 +91,10 @@ phone, and the main reasons others were left out (the last lines of the output).
 rows as a small table (name, email, phone, website). Don't paste the whole file. Then offer the
 obvious next step: loosen or tighten a filter, add places, add an AI question, or try Google.
 
+If it says OpenStreetMap's servers are busy or having trouble, nothing is wrong with the search
+or the tool: the free public servers are shared and get overloaded. Say so, wait a few minutes and
+run it again. Don't edit the server list in the code.
+
 If OpenStreetMap found few businesses, say why that happens (community data, coverage varies) and
 offer: more tags or `nameMatches`, nearby places, or Google Maps.
 

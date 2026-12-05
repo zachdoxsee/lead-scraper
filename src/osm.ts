@@ -2,7 +2,8 @@
  * Finds businesses on OpenStreetMap through the Overpass API: free, no key,
  * worldwide. One query per area, one at a time, with a User-Agent naming this
  * app. When a server is busy, down or answers with an error page, it waits
- * and tries the next public server. OVERPASS_URL points it at one server.
+ * and tries the next public server; if none answers, it waits 30 seconds and
+ * goes round once more. OVERPASS_URL points it at one server.
  *
  * OSM data is © OpenStreetMap contributors, under the ODbL: it may be kept
  * and shared with that credit, which every OSM row in the CSV carries.
@@ -18,7 +19,8 @@ export type OsmSpec = {
 };
 
 const TIMEOUT_S = 180;
-const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+/** The main public server, then two other public instances listed on the OSM wiki (VK Maps, private.coffee). */
+const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
 
 /** Keys that mark a thing as a business, used to keep a name match from finding streets and parks. */
 const BUSINESS_KEYS = ["shop", "craft", "office", "amenity", "healthcare", "tourism", "leisure", "club"];
@@ -106,60 +108,81 @@ export function toBusinesses(elements: Element[], spec: OsmSpec): Business[] {
   return out;
 }
 
+/** Overpass's main server allows a couple of queries at a time per address: a heavy one can hold a slot for a while. */
+const RETRY_WAIT_MS = 30_000;
+
+/** A server's error page or remark, trimmed to its message. */
+const shortError = (text: string) => text.replace(/<[^>]{0,200}>/g, " ").replace(/\s+/g, " ").replace(/^.*?(Error\s*:|runtime error)/i, "$1").trim().slice(0, 100);
+
 export async function searchOsm(
   area: Area,
   spec: OsmSpec,
-  opts: { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; mirrors?: string[] } = {},
+  opts: { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; mirrors?: string[]; onRetry?: (seconds: number) => void } = {},
 ): Promise<Business[]> {
   if (!spec.tags.length && !spec.nameMatches?.trim()) {
     throw new UserError(`The search file has no "osm.tags" (or "osm.nameMatches"), so there's nothing to look for on OpenStreetMap.`);
   }
   const query = buildOverpassQuery(area, spec);
   const servers = opts.mirrors ?? (process.env.OVERPASS_URL ? [process.env.OVERPASS_URL] : MIRRORS);
-  let lastProblem = "";
-  for (let i = 0; i < servers.length; i++) {
-    if (i > 0) await (opts.sleep ?? realSleep)(5000);
-    let res: Response;
-    let body: string;
-    try {
-      res = await (opts.fetch ?? fetch)(servers[i], {
-        method: "POST",
-        headers: { "user-agent": UA, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout((TIMEOUT_S + 30) * 1000),
-      });
-      body = await res.text();
-    } catch {
-      lastProblem = "couldn't be reached, or stopped answering";
-      continue;
+  const wait = opts.sleep ?? realSleep;
+  const problems = new Map<string, string>();
+  // Every server once; if none answered, wait and go round once more.
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      opts.onRetry?.(RETRY_WAIT_MS / 1000);
+      await wait(RETRY_WAIT_MS);
     }
-    if ([429, 502, 503, 504].includes(res.status)) {
-      lastProblem = res.status === 429 ? "is busy (too many requests)" : "is busy or down";
-      continue;
+    for (let i = 0; i < servers.length; i++) {
+      if (i > 0) await wait(5000);
+      const host = (() => {
+        try {
+          return new URL(servers[i]).hostname;
+        } catch {
+          return servers[i];
+        }
+      })();
+      let res: Response;
+      let body: string;
+      try {
+        res = await (opts.fetch ?? fetch)(servers[i], {
+          method: "POST",
+          headers: { "user-agent": UA, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+          body: `data=${encodeURIComponent(query)}`,
+          signal: AbortSignal.timeout((TIMEOUT_S + 30) * 1000),
+        });
+        body = await res.text();
+      } catch {
+        problems.set(host, "couldn't be reached, or stopped answering");
+        continue;
+      }
+      if ([429, 502, 503, 504].includes(res.status)) {
+        problems.set(host, res.status === 429 ? "busy (too many requests)" : `busy or down (http ${res.status})`);
+        continue;
+      }
+      let data: { elements?: Element[]; remark?: string } | null = null;
+      try {
+        data = JSON.parse(body);
+      } catch {
+        // Overpass reports its own failures (overload, a database restarting) as an XML or HTML page, even with [out:json].
+        // 400 is the query itself (a bad tag or pattern): another server would say the same.
+        if (res.status === 400) throw new UserError(`OpenStreetMap's search server rejected the query: ${shortError(body)}`);
+        problems.set(host, `error page ("${shortError(body)}")`);
+        continue;
+      }
+      if (!res.ok) throw new UserError(`OpenStreetMap's search server rejected the query (${res.status}). ${String(data?.remark ?? "").slice(0, 200)}`);
+      if (data?.remark && /timed out|out of memory/i.test(data.remark)) {
+        throw new UserError(
+          `OpenStreetMap's search ran out of time on "${area.query}". ${spec.nameMatches ? `Name patterns ("nameMatches") are the slow part: try without one, or` : "Try"} a smaller area, or split it into several places.`,
+        );
+      }
+      if (data?.remark && /runtime error/i.test(data.remark)) {
+        // Any other runtime error is the server's own trouble (a busy dispatcher, a database restarting).
+        problems.set(host, `error ("${shortError(data.remark)}")`);
+        continue;
+      }
+      return toBusinesses(data?.elements ?? [], spec);
     }
-    let data: { elements?: Element[]; remark?: string } | null = null;
-    try {
-      data = JSON.parse(body);
-    } catch {
-      // Overpass reports its own failures (overload, a database restarting) as an XML or HTML page, even with [out:json].
-      const words = body.replace(/<[^>]{0,200}>/g, " ").replace(/\s+/g, " ").replace(/^.*?(Error\s*:|runtime error)/i, "$1").trim();
-      // 400 is the query itself (a bad tag or pattern): another server would say the same.
-      if (res.status === 400) throw new UserError(`OpenStreetMap's search server rejected the query: ${words.slice(0, 200)}`);
-      lastProblem = `is having trouble ("${words.slice(0, 120)}")`;
-      continue;
-    }
-    if (!res.ok) throw new UserError(`OpenStreetMap's search server rejected the query (${res.status}). ${String(data?.remark ?? "").slice(0, 200)}`);
-    if (data?.remark && /timed out|out of memory/i.test(data.remark)) {
-      throw new UserError(
-        `OpenStreetMap's search ran out of time on "${area.query}". ${spec.nameMatches ? `Name patterns ("nameMatches") are the slow part: try without one, or` : "Try"} a smaller area, or split it into several places.`,
-      );
-    }
-    if (data?.remark && /runtime error/i.test(data.remark)) {
-      // Any other runtime error is the server's own trouble (a busy dispatcher, a database restarting).
-      lastProblem = `is having trouble ("${data.remark.slice(0, 120)}")`;
-      continue;
-    }
-    return toBusinesses(data?.elements ?? [], spec);
   }
-  throw new UserError(`OpenStreetMap's search server ${lastProblem}. The public servers are shared and sometimes overloaded: wait a few minutes and run it again.`);
+  const list = [...problems].map(([host, problem]) => `${host}: ${problem}`).join("; ");
+  throw new UserError(`OpenStreetMap's public search servers are busy or having trouble right now (${list}). They're shared by everyone, so this passes: wait a few minutes and run it again.`);
 }

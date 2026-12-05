@@ -229,7 +229,7 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     try {
       if (source === "osm") {
         r.status(`${at} searching OpenStreetMap${search.osm.nameMatches ? " (name patterns can take a minute or two)" : ""}…`);
-        const got = await orAbort(searchOsm(area, search.osm, { fetch: fetchImpl, sleep: opts.sleep }), signal);
+        const got = await orAbort(searchOsm(area, search.osm, { fetch: fetchImpl, sleep: opts.sleep, onRetry: (sec) => r.status(`${at} the OpenStreetMap servers are busy: trying again in ${sec} seconds…`) }), signal);
         if (got === ABORTED) break;
         for (const b of got) add(b, area.country);
         r.status(`${at} ${plural(got.length, "business", "businesses")} on OpenStreetMap`, true);

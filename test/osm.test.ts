@@ -58,14 +58,22 @@ test("parses nodes and ways, keeps OSM's name, phone, email and address, drops n
   assert.match((sent.init?.headers as Record<string, string>)["user-agent"], /^lead-scraper\//);
 });
 
-test("a busy server: waits, tries the next one, then gives a plain message", async () => {
+test("a busy server: waits, tries the next one; when none answers, one more round, then a message naming each", async () => {
   const waits: number[] = [];
   const f = fakeFetch({ "https://a/*": text("busy", 429), "https://b/*": json(ELEMENTS) });
   const found = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, mirrors: ["https://a/i", "https://b/i"], sleep: async (ms) => void waits.push(ms) });
   assert.equal(found.length, 2);
   assert.deepEqual(waits, [5000]);
   const down = fakeFetch({ "https://a/*": text("", 504), "https://b/*": text("", 429) });
-  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: down, mirrors: ["https://a/i", "https://b/i"], sleep: async () => {} }), /busy|timed out/);
+  const pauses: number[] = [];
+  const retries: number[] = [];
+  await assert.rejects(
+    searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: down, mirrors: ["https://a/i", "https://b/i"], sleep: async (ms) => void pauses.push(ms), onRetry: (sec) => void retries.push(sec) }),
+    (e: Error) => e instanceof UserError && /a: busy or down \(http 504\); b: busy \(too many requests\)/.test(e.message) && /wait a few minutes/.test(e.message),
+  );
+  assert.equal(down.calls.length, 4, "every server, then a second round");
+  assert.deepEqual(pauses, [5000, 30_000, 5000]);
+  assert.deepEqual(retries, [30]);
 });
 
 test("nothing to look for is a plain message", async () => {
@@ -75,8 +83,8 @@ test("nothing to look for is a plain message", async () => {
 test("an XML error page or a 502 moves to the next server; when all fail the message says why", async () => {
   const xml = new Response(`<?xml version="1.0"?><osm><remark>runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout</remark></osm>`, { status: 200 });
   const f = fakeFetch({ "https://a.example/api": xml, "https://b.example/api": new Response("bad gateway", { status: 502 }) });
-  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] }), (e: Error) => e instanceof UserError && /busy/.test(e.message));
-  assert.equal(f.calls.length, 2);
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] }), (e: Error) => e instanceof UserError && /a\.example: error page \("runtime error: open64/.test(e.message) && /b\.example: busy or down \(http 502\)/.test(e.message));
+  assert.equal(f.calls.length, 4);
   const down = fakeFetch({
     "https://a.example/api": new Response(`<?xml version="1.0"?><osm><meta osm_base=""/><remark>Error: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base</remark></osm>`, { status: 200 }),
     "https://b.example/api": json({ elements: [{ type: "node", id: 7, tags: { name: "Seven Roofing", craft: "roofer" } }] }),
@@ -84,7 +92,7 @@ test("an XML error page or a 502 moves to the next server; when all fail the mes
   const got = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: down, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] });
   assert.deepEqual(got.map((b) => b.osm?.name), ["Seven Roofing"], "an error page from one server falls through to the next");
   const junk = fakeFetch({ "https://a.example/api": new Response("<html>Login to the hotel wifi</html>", { status: 200 }) });
-  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: junk, sleep: async () => {}, mirrors: ["https://a.example/api"] }), (e: Error) => e instanceof UserError && /having trouble \("Login to the hotel wifi"\)/.test(e.message));
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: junk, sleep: async () => {}, mirrors: ["https://a.example/api"] }), (e: Error) => e instanceof UserError && /a\.example: error page \("Login to the hotel wifi"\)/.test(e.message));
 });
 
 test("a query that runs out of time says so; other runtime errors try the next server; a 400 stops at once", async () => {
