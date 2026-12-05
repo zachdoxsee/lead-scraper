@@ -1,8 +1,8 @@
 /**
  * Finds businesses on OpenStreetMap through the Overpass API: free, no key,
  * worldwide. One query per area, one at a time, with a User-Agent naming this
- * app. On "too busy" (429) or a server timeout (504) it waits and tries the
- * next public server once. OVERPASS_URL points it at a single server instead.
+ * app. When a server is busy, down or answers with an error page, it waits
+ * and tries the next public server. OVERPASS_URL points it at one server.
  *
  * OSM data is © OpenStreetMap contributors, under the ODbL: it may be kept
  * and shared with that credit, which every OSM row in the CSV carries.
@@ -18,7 +18,7 @@ export type OsmSpec = {
 };
 
 const TIMEOUT_S = 180;
-const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+const MIRRORS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
 
 /** Keys that mark a thing as a business, used to keep a name match from finding streets and parks. */
 const BUSINESS_KEYS = ["shop", "craft", "office", "amenity", "healthcare", "tourism", "leisure", "club"];
@@ -117,7 +117,7 @@ export async function searchOsm(
   const query = buildOverpassQuery(area, spec);
   const servers = opts.mirrors ?? (process.env.OVERPASS_URL ? [process.env.OVERPASS_URL] : MIRRORS);
   let lastProblem = "";
-  for (let i = 0; i < Math.min(servers.length, 2); i++) {
+  for (let i = 0; i < servers.length; i++) {
     if (i > 0) await (opts.sleep ?? realSleep)(5000);
     let res: Response;
     let body: string;
@@ -141,21 +141,25 @@ export async function searchOsm(
     try {
       data = JSON.parse(body);
     } catch {
-      // Overpass reports some failures as an XML or HTML page, even with [out:json].
-      const words = body.replace(/<[^>]{0,200}>/g, " ").replace(/\s+/g, " ").trim();
-      if (/timed? ?out|timeout|rate_limited|too many|dispatcher|load|busy/i.test(words)) {
-        lastProblem = "is busy";
-        continue;
-      }
-      throw new UserError(`OpenStreetMap's search server sent back something unexpected (${res.status}): ${words.slice(0, 200)}`);
+      // Overpass reports its own failures (overload, a database restarting) as an XML or HTML page, even with [out:json].
+      const words = body.replace(/<[^>]{0,200}>/g, " ").replace(/\s+/g, " ").replace(/^.*?(Error\s*:|runtime error)/i, "$1").trim();
+      // 400 is the query itself (a bad tag or pattern): another server would say the same.
+      if (res.status === 400) throw new UserError(`OpenStreetMap's search server rejected the query: ${words.slice(0, 200)}`);
+      lastProblem = `is having trouble ("${words.slice(0, 120)}")`;
+      continue;
     }
     if (!res.ok) throw new UserError(`OpenStreetMap's search server rejected the query (${res.status}). ${String(data?.remark ?? "").slice(0, 200)}`);
-    if (data?.remark && /runtime error|timed out|out of memory/i.test(data.remark)) {
+    if (data?.remark && /timed out|out of memory/i.test(data.remark)) {
       throw new UserError(
         `OpenStreetMap's search ran out of time on "${area.query}". ${spec.nameMatches ? `Name patterns ("nameMatches") are the slow part: try without one, or` : "Try"} a smaller area, or split it into several places.`,
       );
     }
+    if (data?.remark && /runtime error/i.test(data.remark)) {
+      // Any other runtime error is the server's own trouble (a busy dispatcher, a database restarting).
+      lastProblem = `is having trouble ("${data.remark.slice(0, 120)}")`;
+      continue;
+    }
     return toBusinesses(data?.elements ?? [], spec);
   }
-  throw new UserError(`OpenStreetMap's search server ${lastProblem}. Wait a few minutes and run it again.`);
+  throw new UserError(`OpenStreetMap's search server ${lastProblem}. The public servers are shared and sometimes overloaded: wait a few minutes and run it again.`);
 }

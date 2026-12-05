@@ -58,7 +58,7 @@ test("parses nodes and ways, keeps OSM's name, phone, email and address, drops n
   assert.match((sent.init?.headers as Record<string, string>)["user-agent"], /^lead-scraper\//);
 });
 
-test("a busy server: waits, tries the next one once, then gives a plain message", async () => {
+test("a busy server: waits, tries the next one, then gives a plain message", async () => {
   const waits: number[] = [];
   const f = fakeFetch({ "https://a/*": text("busy", 429), "https://b/*": json(ELEMENTS) });
   const found = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, mirrors: ["https://a/i", "https://b/i"], sleep: async (ms) => void waits.push(ms) });
@@ -72,11 +72,32 @@ test("nothing to look for is a plain message", async () => {
   await assert.rejects(searchOsm(CITY, { tags: [] }, { fetch: fakeFetch({}) }), /no "osm.tags"/);
 });
 
-test("an XML error page or a 502 counts as busy and moves to the next server; garbage is a plain message", async () => {
+test("an XML error page or a 502 moves to the next server; when all fail the message says why", async () => {
   const xml = new Response(`<?xml version="1.0"?><osm><remark>runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout</remark></osm>`, { status: 200 });
   const f = fakeFetch({ "https://a.example/api": xml, "https://b.example/api": new Response("bad gateway", { status: 502 }) });
   await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: f, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] }), (e: Error) => e instanceof UserError && /busy/.test(e.message));
   assert.equal(f.calls.length, 2);
+  const down = fakeFetch({
+    "https://a.example/api": new Response(`<?xml version="1.0"?><osm><meta osm_base=""/><remark>Error: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base</remark></osm>`, { status: 200 }),
+    "https://b.example/api": json({ elements: [{ type: "node", id: 7, tags: { name: "Seven Roofing", craft: "roofer" } }] }),
+  });
+  const got = await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: down, sleep: async () => {}, mirrors: ["https://a.example/api", "https://b.example/api"] });
+  assert.deepEqual(got.map((b) => b.osm?.name), ["Seven Roofing"], "an error page from one server falls through to the next");
   const junk = fakeFetch({ "https://a.example/api": new Response("<html>Login to the hotel wifi</html>", { status: 200 }) });
-  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: junk, sleep: async () => {}, mirrors: ["https://a.example/api"] }), (e: Error) => e instanceof UserError && /something unexpected/.test(e.message));
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: junk, sleep: async () => {}, mirrors: ["https://a.example/api"] }), (e: Error) => e instanceof UserError && /having trouble \("Login to the hotel wifi"\)/.test(e.message));
+});
+
+test("a query that runs out of time says so; other runtime errors try the next server; a 400 stops at once", async () => {
+  const mirrors = ["https://a.example/api", "https://b.example/api"];
+  const slow = fakeFetch({ "https://a.example/api": json({ elements: [], remark: 'runtime error: Query timed out in "query" at line 9 after 181 seconds.' }) });
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"], nameMatches: "roof" }, { fetch: slow, sleep: async () => {}, mirrors }), (e: Error) => e instanceof UserError && /ran out of time.*nameMatches/.test(e.message));
+  assert.equal(slow.calls.length, 1, "a slow query is slow everywhere: no second server");
+  const busy = fakeFetch({
+    "https://a.example/api": json({ elements: [], remark: "runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout" }),
+    "https://b.example/api": json(ELEMENTS),
+  });
+  assert.equal((await searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: busy, sleep: async () => {}, mirrors })).length, 2);
+  const bad = fakeFetch({ "https://a.example/api": new Response("<html><body><p><strong>Error</strong>: line 3: parse error: Unknown type</p></body></html>", { status: 400 }) });
+  await assert.rejects(searchOsm(CITY, { tags: ["craft=roofer"] }, { fetch: bad, sleep: async () => {}, mirrors }), (e: Error) => e instanceof UserError && /rejected the query: Error : line 3: parse error/.test(e.message));
+  assert.equal(bad.calls.length, 1);
 });
