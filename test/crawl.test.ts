@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { crawl, blocked, isOwnSite } from "../src/crawl.ts";
+import { crawl, blocked, decodeBody, isOwnSite } from "../src/crawl.ts";
 import { fakeFetch, html, redirect, text } from "./helpers.ts";
 
 const HOME = `<title>Acme Roofing</title><a href="mailto:info@acmeroofing.com">Email</a><a href="/contact">Contact</a>`;
@@ -107,4 +107,9 @@ test("a page in another encoding is read in that encoding", async () => {
 
 test("booking and listing platforms aren't anyone's own site", () => {
   for (const u of ["https://booksy.com/en-us/123_fade-house", "https://www.vagaro.com/clipjoint", "https://www.opentable.com/r/joes", "https://www.fresha.com/a/x", "https://order.toasttab.com/online/joes"]) assert.equal(isOwnSite(u), false, u);
+});
+
+test("a page that says UTF-16 in its own markup is read as UTF-8, as browsers do", () => {
+  const bytes = new TextEncoder().encode(`<meta charset="utf-16"><p>Café hours</p>`);
+  assert.match(decodeBody(bytes, "text/html"), /Café hours/);
 });

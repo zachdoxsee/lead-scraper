@@ -20,6 +20,8 @@ type Result = {
   osm_type?: string;
   osm_id?: number;
   importance?: number;
+  /** Nominatim's size class: 8 a state, 12 a county, 16 a city, 20+ a neighbourhood. */
+  place_rank?: number;
   address?: { country_code?: string };
 };
 
@@ -63,8 +65,13 @@ const boxOf = (r: Result): Box => {
   return { s, n, w, e };
 };
 const inside = (lat: number, lon: number, b: Box) => lat >= b.s && lat <= b.n && lon >= b.w && lon <= b.e;
-/** One result's middle lies inside the other's box: the same place (a city's centre point and its boundary). */
+/**
+ * The same place found twice (a city's centre point and its boundary): about
+ * the same size class, and one's middle inside the other's box. A town inside
+ * a county or state of the same name ("Durham", "New York") is two places.
+ */
 const samePlace = (a: Result, b: Result) => {
+  if (a.place_rank != null && b.place_rank != null && Math.abs(a.place_rank - b.place_rank) > 2) return false;
   const [ba, bb] = [boxOf(a), boxOf(b)];
   return inside((ba.s + ba.n) / 2, (ba.w + ba.e) / 2, bb) || inside((bb.s + bb.n) / 2, (bb.w + bb.e) / 2, ba);
 };

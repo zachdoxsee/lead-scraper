@@ -85,8 +85,8 @@ test("rate limiting from Nominatim is a plain message", async () => {
 });
 
 test("one place found twice (centre point and boundary) is not ambiguous, and the boundary is used", async () => {
-  const point = { display_name: "Manchester, Lancashire, Greater Manchester, England, M60 2UH, United Kingdom", boundingbox: ["53.3194892", "53.6394892", "-2.4051148", "-2.0851148"], osm_type: "node", osm_id: 294001443, importance: 0.74, address: { country_code: "gb" } };
-  const boundary = { display_name: "Manchester, Greater Manchester, England, United Kingdom", boundingbox: ["53.3401044", "53.5445923", "-2.3199185", "-2.1468288"], osm_type: "relation", osm_id: 146656, importance: 0.74, address: { country_code: "gb" } };
+  const point = { display_name: "Manchester, Lancashire, Greater Manchester, England, M60 2UH, United Kingdom", boundingbox: ["53.3194892", "53.6394892", "-2.4051148", "-2.0851148"], osm_type: "node", osm_id: 294001443, importance: 0.74, place_rank: 16, address: { country_code: "gb" } };
+  const boundary = { display_name: "Manchester, Greater Manchester, England, United Kingdom", boundingbox: ["53.3401044", "53.5445923", "-2.3199185", "-2.1468288"], osm_type: "relation", osm_id: 146656, importance: 0.74, place_rank: 16, address: { country_code: "gb" } };
   const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": json([point, boundary]) });
   const area = await geocode("Manchester, UK", { fetch: f, cachePath: tmpCache() });
   assert.equal(area.osmRelation, 146656);
@@ -96,4 +96,12 @@ test("one place found twice (centre point and boundary) is not ambiguous, and th
 test("a garbled answer from the map service is a plain message", async () => {
   const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": html("<html>Captive portal</html>") });
   await assert.rejects(geocode("Leeds", { fetch: f, cachePath: tmpCache() }), (e: Error) => e instanceof UserError && /something unexpected/.test(e.message));
+});
+
+test("a town inside a bigger region of the same name is two places: it asks, rather than search the region", async () => {
+  // Nominatim's real answer for "Durham, UK": the county first, the city a close second.
+  const county = { display_name: "County Durham, England, United Kingdom", boundingbox: ["54.4508", "55.0005", "-2.3555", "-1.1494"], osm_type: "relation", osm_id: 88066, importance: 0.619, place_rank: 12, address: { country_code: "gb" } };
+  const city = { display_name: "Durham, County Durham, England, DH1 3NJ, United Kingdom", boundingbox: ["54.6161", "54.9361", "-1.7357", "-1.4157"], osm_type: "node", osm_id: 26709278, importance: 0.594, place_rank: 16, address: { country_code: "gb" } };
+  const f = fakeFetch({ "https://nominatim.openstreetmap.org/*": json([county, city]) });
+  await assert.rejects(geocode("Durham, UK", { fetch: f, cachePath: tmpCache() }), (e: Error) => e instanceof UserError && /County Durham/.test(e.message) && /Durham, County Durham/.test(e.message));
 });

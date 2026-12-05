@@ -66,7 +66,8 @@ const abs = (href: string, base: string): string | null => {
   }
 };
 
-const safeChar = (n: number): string => (n > 0 && n < 0x110000 ? String.fromCodePoint(n) : " ");
+/** A code point from an entity; surrogates and out-of-range numbers become a space, as browsers do (near enough). */
+const safeChar = (n: number): string => (n > 0 && n < 0x110000 && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : " ");
 
 export const decodeEntities = (s: string): string =>
   s

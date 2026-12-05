@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { askAi, makeClient, type AiClient } from "./ai.ts";
 import type { Area, Business } from "./business.ts";
 import type { Search } from "./config.ts";
-import { crawl, isOwnSite, type RobotsCache } from "./crawl.ts";
+import { crawl, isOwnSite, systemLookup, type RobotsCache } from "./crawl.ts";
 import { chooseEmail, toCsv } from "./csv.ts";
 import { passesSite, passesSource, type Verdict } from "./filters.ts";
 import { geocode } from "./geocode.ts";
@@ -148,6 +148,12 @@ function describeFilters(s: Search): string[] {
   if (!f.operationalOnly) out.push("including closed businesses");
   return out;
 }
+
+/**
+ * DNS for the private-address check: the system's, unless a test passes a
+ * stand-in fetch (then only a lookup it passes too). The CLI passes neither.
+ */
+export const siteLookup = (opts: Pick<RunOptions, "fetch" | "lookup">) => (opts.lookup !== undefined ? opts.lookup : opts.fetch ? undefined : systemLookup);
 
 export async function run(search: Search, env: Env, opts: RunOptions = {}): Promise<RunSummary> {
   const r = opts.reporter ?? consoleReporter();
@@ -312,7 +318,7 @@ export async function run(search: Search, env: Env, opts: RunOptions = {}): Prom
     let sources: Record<string, string> = {};
     if (!b.website) siteNote = "no website listed";
     else if (readWebsites) {
-      const c = await crawl(b.website, { fetch: fetchImpl, robots, country, timeoutMs: opts.crawlTimeoutMs, lookup: opts.lookup });
+      const c = await crawl(b.website, { fetch: fetchImpl, robots, country, timeoutMs: opts.crawlTimeoutMs, lookup: siteLookup(opts) ?? null });
       if (c.ok) ({ site, sources } = c);
       else siteNote = c.error;
     }

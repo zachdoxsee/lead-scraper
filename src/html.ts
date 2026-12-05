@@ -11,6 +11,7 @@ const asciiLower = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 /** After "<tag": whitespace, ">" or "/" (so "<a" doesn't match "<abbr"). */
 const endsTagName = (code: number) => Number.isNaN(code) || code === 0x3e || code === 0x2f || code === 0x20 || (code >= 0x09 && code <= 0x0d);
 
+/** The next "<tag" or "</tag" whose name ends there. */
 function nextOpen(lower: string, open: string, from: number): number {
   let i = lower.indexOf(open, from);
   while (i >= 0 && !endsTagName(lower.charCodeAt(i + open.length))) i = lower.indexOf(open, i + 1);
@@ -31,6 +32,43 @@ export function removeBetween(html: string, start: string, end: string, replacem
   return out + html.slice(at);
 }
 
+/**
+ * Removes closed <!-- comments -->, skipping script and style contents, where
+ * "<!--" is just text (a script can say var s = "<!--"). An unclosed comment
+ * is left alone rather than eating the rest of the page.
+ */
+export function removeComments(html: string, replacement = " "): string {
+  const lower = asciiLower(html);
+  const next = { script: -2, style: -2 };
+  const nextRaw = (from: number): { at: number; tag: "script" | "style" } | null => {
+    let best: { at: number; tag: "script" | "style" } | null = null;
+    for (const tag of ["script", "style"] as const) {
+      if (next[tag] !== -1 && next[tag] < from) next[tag] = nextOpen(lower, `<${tag}`, from);
+      if (next[tag] >= 0 && (!best || next[tag] < best.at)) best = { at: next[tag], tag };
+    }
+    return best;
+  };
+  let out = "";
+  let at = 0;
+  let from = 0;
+  for (;;) {
+    const c = lower.indexOf("<!--", from);
+    if (c < 0) break;
+    const raw = nextRaw(from);
+    if (raw && raw.at < c) {
+      const end = nextOpen(lower, `</${raw.tag}`, raw.at + raw.tag.length + 1);
+      if (end < 0) break;
+      from = end;
+      continue;
+    }
+    const e = lower.indexOf("-->", c + 4);
+    if (e < 0) break;
+    out += html.slice(at, c) + replacement;
+    at = from = e + 3;
+  }
+  return out + html.slice(at);
+}
+
 /** Removes every <tag ...>...</tag> block, any case. An unclosed block runs to the end. */
 export function removeBlocks(html: string, tag: string, replacement = " "): string {
   const lower = asciiLower(html);
@@ -42,7 +80,7 @@ export function removeBlocks(html: string, tag: string, replacement = " "): stri
     const i = nextOpen(lower, open, at);
     if (i < 0) break;
     out += html.slice(at, i) + replacement;
-    const j = lower.indexOf(close, i + open.length);
+    const j = nextOpen(lower, close, i + open.length);
     const gt = j < 0 ? -1 : lower.indexOf(">", j);
     at = gt < 0 ? html.length : gt + 1;
   }
@@ -66,7 +104,7 @@ export function stripTags(html: string, replacement = " "): string {
 
 /** The visible words of a page: comments, scripts, styles and tags removed. */
 export function textOf(html: string): string {
-  let s = removeBetween(html, "<!--", "-->");
+  let s = removeComments(html);
   for (const t of ["script", "style", "noscript", "template"]) s = removeBlocks(s, t);
   return stripTags(s);
 }
@@ -100,7 +138,7 @@ export function elements(html: string, tag: string, max = 5000): { attrs: string
     if (i < 0) break;
     const gt = lower.indexOf(">", i);
     if (gt < 0) break;
-    const c = lower.indexOf(close, gt + 1);
+    const c = nextOpen(lower, close, gt + 1);
     if (c < 0) break;
     out.push({ attrs: html.slice(i + open.length, gt), inner: html.slice(gt + 1, c) });
     const end = lower.indexOf(">", c);

@@ -12,7 +12,7 @@
  * Calendly") is not a tool, and HTML comments are dropped first.
  */
 
-import { elements, openTags, removeBetween, textOf } from "./html.ts";
+import { elements, openTags, removeComments, textOf } from "./html.ts";
 
 export type BookingSetup = {
   /** TOOLS key, or null. */
@@ -180,7 +180,7 @@ const strip = (s: string) => textOf(s);
  * (/book-online) count as Wix Bookings.
  */
 export function detectBookingSetup(rawHtml: string, pageUrl?: string | null): BookingSetup {
-  const html = removeBetween(rawHtml, "<!--", "-->");
+  const html = removeComments(rawHtml);
   const urls = attributeUrls(html);
   const builder = builderIn(rawHtml, pageUrl ? [pageUrl, ...urls] : urls);
   const host = (() => {

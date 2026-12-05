@@ -9,7 +9,8 @@ import { ENDPOINT } from "../src/google.ts";
 import { resetRateLimit } from "../src/geocode.ts";
 import { UserError, type Fetch } from "../src/http.ts";
 import { memoryReporter } from "../src/progress.ts";
-import { run, type RunOptions } from "../src/run.ts";
+import { run, siteLookup, type RunOptions } from "../src/run.ts";
+import { systemLookup } from "../src/crawl.ts";
 import { fakePlaces, type FakePlace } from "./fake-places.ts";
 import { fakeFetch, html, json, text } from "./helpers.ts";
 
@@ -276,4 +277,12 @@ test("an AI check that fails for every business is reported and skipped, not cou
   const s = await run(roofers({ ai: { question: "Metal roofs?" } }), {}, o);
   assert.equal(readCsv(s.file!).length, 5);
   assert.ok(o.reporter.lines.some((l) => /AI check was skipped: every AI request failed \(Connection error\.\)/.test(l)));
+});
+
+test("the real tool checks every site's DNS against private addresses; tests opt in", () => {
+  const f = fakeFetch({});
+  const l = async () => ["127.0.0.1"];
+  assert.equal(siteLookup({}), systemLookup, "the CLI passes neither fetch nor lookup");
+  assert.equal(siteLookup({ fetch: f }), undefined);
+  assert.equal(siteLookup({ fetch: f, lookup: l }), l);
 });

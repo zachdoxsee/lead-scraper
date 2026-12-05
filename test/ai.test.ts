@@ -65,11 +65,20 @@ test("other API errors are not swallowed", async () => {
   await assert.rejects(askAi("q", biz, boom), (e: Error) => !(e instanceof UserError));
 });
 
-test("a retired model or a rejected request stops the AI step with a plain message", async () => {
+test("a retired model stops the AI step with a plain message; a rejected request is that business's failure", async () => {
   const gone = client(() => {
     throw new Anthropic.NotFoundError(404, { type: "error", error: { type: "not_found_error", message: "model: claude-haiku-5-5" } }, "not found", new Headers());
   });
   await assert.rejects(askAi("q", biz, gone), (e: Error) => e instanceof UserError && /isn't available/.test(e.message));
+  const rejected = client(() => {
+    throw new Anthropic.BadRequestError(400, { type: "error", error: { type: "invalid_request_error", message: "bad text" } }, "bad text", new Headers());
+  });
+  await assert.rejects(askAi("q", biz, rejected), (e: Error) => !(e instanceof UserError) && /rejected the request/.test(e.message));
+  const c = client(() => ({ stop_reason: "end_turn", parsed_output: { answer: "no", reason: "x" } }));
+  await askAi("q", { name: "Half \uD800 pair", website: "https://e.example", text: "cut \uDBFF" }, c);
+  const sent = c.seen[0].messages[0].content as string;
+  assert.doesNotMatch(sent, /[\uD800-\uDFFF]/, "no lone surrogate reaches the API");
+  assert.match(sent, /Half \uFFFD pair/);
 });
 
 test("the site can't close the website_text block or smuggle lines into the header", async () => {

@@ -53,7 +53,7 @@ export function blocked(hostname: string): boolean {
 
 type Lookup = (host: string) => Promise<string[]>;
 
-async function systemLookup(host: string): Promise<string[]> {
+export async function systemLookup(host: string): Promise<string[]> {
   let timer: NodeJS.Timeout | undefined;
   try {
     const found = await Promise.race([
@@ -127,12 +127,11 @@ async function readCapped(res: Response, max: number, signal: AbortSignal): Prom
   return out;
 }
 
-/** Text in the page's own encoding: the Content-Type charset, else a <meta charset>, else UTF-8. */
+/** Text in the page's own encoding: the Content-Type charset, else a <meta charset> (UTF-16 there means UTF-8), else UTF-8. */
 export function decodeBody(bytes: Uint8Array, contentType: string): string {
-  const label =
-    /charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1] ??
-    /<meta[^>]{0,200}?charset\s*=\s*["']?([\w.:-]+)/i.exec(new TextDecoder("latin1").decode(bytes.subarray(0, 4096)))?.[1] ??
-    "utf-8";
+  const meta = /<meta[^>]{0,200}?charset\s*=\s*["']?([\w.:-]+)/i.exec(new TextDecoder("latin1").decode(bytes.subarray(0, 4096)))?.[1];
+  // A page that declares UTF-16 in its own markup can't be UTF-16 (the markup was readable as ASCII): browsers read it as UTF-8.
+  const label = /charset\s*=\s*["']?([\w.:-]+)/i.exec(contentType)?.[1] ?? (meta && !/^utf-?16/i.test(meta) ? meta : undefined) ?? "utf-8";
   try {
     return new TextDecoder(label, { fatal: false }).decode(bytes);
   } catch {
