@@ -114,7 +114,7 @@ Filters (all optional):
 
 | Filter | Values |
 | --- | --- |
-| `website` | `required`, `none` (businesses without a site), `any` |
+| `website` | `required`, `none` (businesses without a site), `any`. A site means one of its own: a Facebook, Instagram or booking-platform page alone counts as no website |
 | `email`, `phone` | `required` or `any` |
 | `onlineBooking` | `present`, `none` (doesn't book online yet), `any` |
 | `builder` | Keep sites built on these: `wix`, `squarespace`, `wordpress`, `webflow`, `shopify`, `godaddy`, `duda`, `weebly`, `square_online` |

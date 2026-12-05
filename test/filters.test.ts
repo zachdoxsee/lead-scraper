@@ -18,6 +18,9 @@ test("website required / none", () => {
   assert.equal(why(passesSource(none, f({ website: "required" }))), "no website");
   assert.equal(why(passesSource(none, f({ website: "none" }))), "kept");
   assert.equal(why(passesSource(business(), f({ website: "none" }))), "has a website");
+  const facebookOnly = business({ website: "https://www.facebook.com/acmeroofing" });
+  assert.equal(why(passesSource(facebookOnly, f({ website: "required" }))), "only a social or booking page");
+  assert.equal(why(passesSource(facebookOnly, f({ website: "none" }))), "kept", "a Facebook page alone is a business without a website");
 });
 
 test("ratings, reviews and storefront apply to Google results only", () => {

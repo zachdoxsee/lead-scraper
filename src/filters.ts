@@ -4,6 +4,7 @@
  */
 import type { Business } from "./business.ts";
 import type { Filters } from "./config.ts";
+import { isOwnSite } from "./crawl.ts";
 import type { Lead } from "./lead.ts";
 
 export type Verdict = { ok: true } | { ok: false; why: string };
@@ -13,8 +14,10 @@ const drop = (why: string): Verdict => ({ ok: false, why });
 /** Ratings, reviews and storefront exist only for Google results; on OpenStreetMap they are skipped. */
 export function passesSource(b: Business, f: Filters): Verdict {
   if (f.operationalOnly && !b.facts.operational) return drop("closed");
-  if (f.website === "required" && !b.website) return drop("no website");
-  if (f.website === "none" && b.website) return drop("has a website");
+  // "A website" means one of its own: a Facebook, Instagram or booking-platform page doesn't count either way.
+  const ownSite = !!b.website && isOwnSite(b.website);
+  if (f.website === "required" && !ownSite) return drop(b.website ? "only a social or booking page" : "no website");
+  if (f.website === "none" && ownSite) return drop("has a website");
   if (b.source === "google") {
     const { rating, reviews, storefront } = b.facts;
     if (f.minRating !== null && (rating === null || rating < f.minRating)) return drop("rating too low");

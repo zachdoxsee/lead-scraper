@@ -47,7 +47,7 @@ Plain words to filters:
 | They say | Write |
 | --- | --- |
 | "with a website" | `"website": "required"` |
-| "without a website", "need a website" | `"website": "none"` |
+| "without a website", "need a website" | `"website": "none"` (a Facebook or booking page alone counts as none) |
 | "with an email" / "with a phone" | `"email": "required"` / `"phone": "required"` |
 | "that don't book online yet" | `"onlineBooking": "none"` |
 | "that use Calendly / take bookings online" | `"onlineBooking": "present"` |
